@@ -769,3 +769,10 @@ test("lumière éteinte à la main : tenue tant que la pièce reste occupée, sa
   assert.equal(view.now.action?.kind, "resume");
   assert.equal(view.panes[0].hint, "Éteinte tant que la pièce reste occupée");
 });
+
+test("lumière allumée : le délai affiché suit celui de Lumina, sinon le réglage", () => {
+  const onLight = { "light.chambre": { state: "on", attributes: { brightness: 255 } } };
+  const hint = (room) => buildView(makeHass({ room, states: onLight }), config, NOW).panes[0].hint;
+  assert.equal(hint({}), "S'éteint 2 min après ton départ");
+  assert.equal(hint({ lights_off_delay: 240 }), "S'éteint 4 min après ton départ");
+});

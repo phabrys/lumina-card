@@ -64,6 +64,8 @@ export interface RoomStateAttributes extends HassAttributes {
   presence_unknown?: boolean;
   lights_warning?: boolean;
   lights_off_at?: string | null;
+  /** Délai d'extinction réel en secondes, retours rapides compris (Lumina 0.20.1). */
+  lights_off_delay?: number;
   fans_off_at?: string | null;
   lights_override_until?: string | null;
   fans_override_until?: string | null;
@@ -919,7 +921,9 @@ function lightsHint(ctx: ViewContext, auto: AutoState, manualHint: string, on: b
   if (auto === "paused") return t("hint_paused");
   if (auto === "manual") return manualHint;
   if (on) {
-    const delay = num(hass, night ? (room.night_light_off_delay ?? room.light_off_delay) : room.light_off_delay);
+    const delay =
+      a.lights_off_delay ??
+      num(hass, night ? (room.night_light_off_delay ?? room.light_off_delay) : room.light_off_delay);
     return delay !== null ? t("hint_lights_off_after", { d: formatDelay(delay, t) }) : t("hint_auto_on");
   }
   if (a.lights_held) {

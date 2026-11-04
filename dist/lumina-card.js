@@ -1,4 +1,4 @@
-/*! Lumina Card 0.10.5 — https://github.com/phabrys/lumina-card — MIT
+/*! Lumina Card 0.10.6 — https://github.com/phabrys/lumina-card — MIT
  * Icônes : Material Design Icons (Apache 2.0). Fichier généré, ne pas modifier :
  * les sources sont dans src/. */
 // --- icons.ts ---
@@ -1130,7 +1130,8 @@ function lightsHint(ctx, auto, manualHint, on) {
     if (auto === "manual")
         return manualHint;
     if (on) {
-        const delay = num(hass, night ? (room.night_light_off_delay ?? room.light_off_delay) : room.light_off_delay);
+        const delay = a.lights_off_delay ??
+            num(hass, night ? (room.night_light_off_delay ?? room.light_off_delay) : room.light_off_delay);
         return delay !== null ? t("hint_lights_off_after", { d: formatDelay(delay, t) }) : t("hint_auto_on");
     }
     if (a.lights_held) {
@@ -3028,5 +3029,5 @@ if (typeof customElements !== "undefined") {
             documentationURL: "https://github.com/phabrys/lumina-card",
         });
     }
-    console.info(`%c LUMINA-CARD %c ${"0.10.5"} `, "color:#fff;background:#f2a93b;font-weight:700;border-radius:3px 0 0 3px", "color:#f2a93b;background:#222;border-radius:0 3px 3px 0");
+    console.info(`%c LUMINA-CARD %c ${"0.10.6"} `, "color:#fff;background:#f2a93b;font-weight:700;border-radius:3px 0 0 3px", "color:#f2a93b;background:#222;border-radius:0 3px 3px 0");
 }

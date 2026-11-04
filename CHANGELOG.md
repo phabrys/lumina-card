@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.6 — 2026-11-04
+
+- Avec Lumina 0.20.1 : « S'éteint … après ton départ » indique le délai réel, allongé après des retours rapides. Avant cette version de Lumina, la carte garde le délai réglé.
+
 ## 0.10.5 — 2026-11-04
 
 - Avec Lumina 0.19 : une lumière éteinte à la main est annoncée « Lumière éteinte tant que la pièce reste occupée », sans heure de reprise. Le bouton pour rendre la main reste disponible.
