@@ -70,6 +70,8 @@ export interface RoomStateAttributes extends HassAttributes {
   climate_override_until?: string | null;
   /** Groupes en contrôle manuel jusqu'au réveil (Lumina 0.10). */
   overrides_until_wake?: string[];
+  /** Lumières éteintes à la main, tenues tant que la pièce reste occupée (Lumina 0.19). */
+  overrides_until_vacant?: string[];
   /** Ancien nom de `overrides_until_wake` (Lumina 0.9.2). */
   overrides_until_morning?: string[];
   climate_running?: boolean;
@@ -442,6 +444,8 @@ interface GroupState {
   word: string;
   /** Contrôle manuel tenu jusqu'au réveil (ou jusqu'au matin). */
   morning: boolean;
+  /** Tenu tant que la pièce reste occupée : son échéance n'est qu'une limite technique. */
+  untilVacant: boolean;
 }
 
 /** Échéance en pièce vide (extinction, action sur la clim) et sa phrase. */
@@ -580,7 +584,16 @@ function groupStates(ctx: ViewContext): GroupState[] {
     .map(({ kind, ids, autoEntity, overrideUntil, word }) => {
       const auto = autoState(hass, autoEntity, overrideUntil);
       const until = parseDate(overrideUntil);
-      return { kind, ids: ids ?? [], auto, until, word, morning: auto === "manual" && untilMorning(kind, until) };
+      const manual = auto === "manual";
+      return {
+        kind,
+        ids: ids ?? [],
+        auto,
+        until,
+        word,
+        morning: manual && untilMorning(kind, until),
+        untilVacant: manual && !!a.overrides_until_vacant?.includes(kind),
+      };
     });
 }
 
@@ -677,7 +690,7 @@ function sleepState(ctx: ViewContext, manual: GroupState[], scheduled: Scheduled
   const notes: string[] = [];
   let ticking = false;
   // Une lampe allumée à la main garde la durée réglée, puis s'éteint.
-  const timed = manual.filter((g) => !g.morning);
+  const timed = manual.filter((g) => !g.morning && !g.untilVacant);
   const until = earliest(timed.map((g) => g.until));
   if (until) notes.push(t("manual", { what: groupWords(timed, t), h: clock(until) }));
   if (!occupied && scheduled.length) {
@@ -700,12 +713,14 @@ function sleepState(ctx: ViewContext, manual: GroupState[], scheduled: Scheduled
  */
 function manualLine(ctx: ViewContext, manual: GroupState[]): NowLine {
   const { room, t, wake, clock } = ctx;
-  const timed = manual.filter((g) => !g.morning);
+  const timed = manual.filter((g) => !g.morning && !g.untilVacant);
   const morning = manual.filter((g) => g.morning);
   const until = earliest((timed.length ? timed : morning).map((g) => g.until));
   const h = until ? clock(until) : "…";
   let text: string;
-  if (!timed.length) {
+  if (!timed.length && !morning.length) {
+    text = t("manual_until_vacant");
+  } else if (!timed.length) {
     text = t(wake ? "manual_wake" : "manual_morning", { what: groupWords(morning, t), h });
   } else if (morning.length) {
     text = t(wake ? "manual_mixed_wake" : "manual_mixed", {
@@ -764,9 +779,11 @@ function buildPanes(ctx: ViewContext, groups: GroupState[], config: CardConfig, 
   return groups
     .filter((g) => g.auto !== "paused" && !config.hide_panes?.includes(g.kind))
     .map((g) => {
-      const manualHint = g.morning
-        ? t(wake ? "hint_manual_wake" : "hint_manual_morning")
-        : t("hint_manual", { h: g.until ? clock(g.until) : "…" });
+      const manualHint = g.untilVacant
+        ? t("hint_manual_until_vacant")
+        : g.morning
+          ? t(wake ? "hint_manual_wake" : "hint_manual_morning")
+          : t("hint_manual", { h: g.until ? clock(g.until) : "…" });
       return builders[g.kind](ctx, g, manualHint, pending[g.kind]);
     });
 }

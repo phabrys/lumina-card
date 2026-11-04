@@ -1,4 +1,4 @@
-/*! Lumina Card 0.10.4 — https://github.com/phabrys/lumina-card — MIT
+/*! Lumina Card 0.10.5 — https://github.com/phabrys/lumina-card — MIT
  * Icônes : Material Design Icons (Apache 2.0). Fichier généré, ne pas modifier :
  * les sources sont dans src/. */
 // --- icons.ts ---
@@ -44,6 +44,7 @@ const fr = {
     warning: "La lumière s'éteint dans {t}",
     manual: "{what} en manuel jusqu'à {h}",
     manual_morning: "{what} en manuel jusqu'au matin ({h})",
+    manual_until_vacant: "Lumière éteinte tant que la pièce reste occupée",
     manual_mixed: "{what} en manuel jusqu'à {h}, {rest} jusqu'au matin",
     manual_wake: "{what} en manuel jusqu'au réveil ({h})",
     manual_mixed_wake: "{what} en manuel jusqu'à {h}, {rest} jusqu'au réveil",
@@ -110,6 +111,7 @@ const fr = {
     pill_paused: "Pause",
     hint_manual: "Manuel jusqu'à {h}",
     hint_manual_morning: "Manuel jusqu'au matin",
+    hint_manual_until_vacant: "Éteinte tant que la pièce reste occupée",
     hint_manual_wake: "Manuel jusqu'au réveil",
     hint_paused: "Lumina ne la gère plus",
     hint_paused_fans: "Lumina ne le gère plus",
@@ -285,6 +287,7 @@ const en = {
     warning: "Light turns off in {t}",
     manual: "{what} on manual until {h}",
     manual_morning: "{what} on manual until morning ({h})",
+    manual_until_vacant: "Light off while the room stays occupied",
     manual_mixed: "{what} on manual until {h}, {rest} until morning",
     manual_wake: "{what} on manual until wake-up ({h})",
     manual_mixed_wake: "{what} on manual until {h}, {rest} until wake-up",
@@ -348,6 +351,7 @@ const en = {
     pill_paused: "Paused",
     hint_manual: "Manual until {h}",
     hint_manual_morning: "Manual until morning",
+    hint_manual_until_vacant: "Off while the room stays occupied",
     hint_manual_wake: "Manual until wake-up",
     hint_paused: "Not managed by Lumina",
     hint_paused_fans: "Not managed by Lumina",
@@ -794,7 +798,16 @@ function groupStates(ctx) {
         .map(({ kind, ids, autoEntity, overrideUntil, word }) => {
         const auto = autoState(hass, autoEntity, overrideUntil);
         const until = parseDate(overrideUntil);
-        return { kind, ids: ids ?? [], auto, until, word, morning: auto === "manual" && untilMorning(kind, until) };
+        const manual = auto === "manual";
+        return {
+            kind,
+            ids: ids ?? [],
+            auto,
+            until,
+            word,
+            morning: manual && untilMorning(kind, until),
+            untilVacant: manual && !!a.overrides_until_vacant?.includes(kind),
+        };
     });
 }
 /** Échéances en pièce vide, de la plus proche à la plus lointaine : extinctions, puis action sur la clim. */
@@ -891,7 +904,7 @@ function sleepState(ctx, manual, scheduled) {
     const notes = [];
     let ticking = false;
     // Une lampe allumée à la main garde la durée réglée, puis s'éteint.
-    const timed = manual.filter((g) => !g.morning);
+    const timed = manual.filter((g) => !g.morning && !g.untilVacant);
     const until = earliest(timed.map((g) => g.until));
     if (until)
         notes.push(t("manual", { what: groupWords(timed, t), h: clock(until) }));
@@ -916,12 +929,15 @@ function sleepState(ctx, manual, scheduled) {
  */
 function manualLine(ctx, manual) {
     const { room, t, wake, clock } = ctx;
-    const timed = manual.filter((g) => !g.morning);
+    const timed = manual.filter((g) => !g.morning && !g.untilVacant);
     const morning = manual.filter((g) => g.morning);
     const until = earliest((timed.length ? timed : morning).map((g) => g.until));
     const h = until ? clock(until) : "…";
     let text;
-    if (!timed.length) {
+    if (!timed.length && !morning.length) {
+        text = t("manual_until_vacant");
+    }
+    else if (!timed.length) {
         text = t(wake ? "manual_wake" : "manual_morning", { what: groupWords(morning, t), h });
     }
     else if (morning.length) {
@@ -986,9 +1002,11 @@ function buildPanes(ctx, groups, config, pending) {
     return groups
         .filter((g) => g.auto !== "paused" && !config.hide_panes?.includes(g.kind))
         .map((g) => {
-        const manualHint = g.morning
-            ? t(wake ? "hint_manual_wake" : "hint_manual_morning")
-            : t("hint_manual", { h: g.until ? clock(g.until) : "…" });
+        const manualHint = g.untilVacant
+            ? t("hint_manual_until_vacant")
+            : g.morning
+                ? t(wake ? "hint_manual_wake" : "hint_manual_morning")
+                : t("hint_manual", { h: g.until ? clock(g.until) : "…" });
         return builders[g.kind](ctx, g, manualHint, pending[g.kind]);
     });
 }
@@ -3010,5 +3028,5 @@ if (typeof customElements !== "undefined") {
             documentationURL: "https://github.com/phabrys/lumina-card",
         });
     }
-    console.info(`%c LUMINA-CARD %c ${"0.10.4"} `, "color:#fff;background:#f2a93b;font-weight:700;border-radius:3px 0 0 3px", "color:#f2a93b;background:#222;border-radius:0 3px 3px 0");
+    console.info(`%c LUMINA-CARD %c ${"0.10.5"} `, "color:#fff;background:#f2a93b;font-weight:700;border-radius:3px 0 0 3px", "color:#f2a93b;background:#222;border-radius:0 3px 3px 0");
 }

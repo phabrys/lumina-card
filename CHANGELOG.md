@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.5 — 2026-11-04
+
+- Avec Lumina 0.19 : une lumière éteinte à la main est annoncée « Lumière éteinte tant que la pièce reste occupée », sans heure de reprise. Le bouton pour rendre la main reste disponible.
+
 ## 0.10.4 — 2026-10-28
 
 - Réglages, heures (début de nuit, fin de nuit, soirée…) : l'heure tapée au clavier est envoyée quand tu quittes le champ ou appuies sur Entrée. Sous Chrome, Edge et Android, le premier chiffre partait aussitôt (taper 23:30 réglait 02:00) et le champ perdait le focus.

@@ -755,3 +755,17 @@ test("configuration YAML : erreurs claires, configuration valide recopiée", () 
   );
   assert.throws(() => validateConfig({ ...config, hide_panes: ["lumières"] }), /hide_panes/);
 });
+
+test("lumière éteinte à la main : tenue tant que la pièce reste occupée, sans heure", () => {
+  const hass = makeHass({
+    room: {
+      lights_override_until: morningAt().toISOString(),
+      overrides_until_vacant: ["lights"],
+    },
+  });
+  hass.states[ENTITIES.room_state].state = "override";
+  const view = buildView(hass, config, NOW);
+  assert.equal(view.now.text, "Lumière éteinte tant que la pièce reste occupée");
+  assert.equal(view.now.action?.kind, "resume");
+  assert.equal(view.panes[0].hint, "Éteinte tant que la pièce reste occupée");
+});
