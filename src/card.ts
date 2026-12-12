@@ -7,6 +7,7 @@ import type { Translate } from "./i18n.js";
 import { ICONS, type IconName } from "./icons.js";
 import {
   buildView,
+  controlsOf,
   deviceOf,
   formatDuration,
   formatNumber,
@@ -191,7 +192,9 @@ export class LuminaCard extends BaseElement {
   }
 
   getCardSize(): number {
-    return this._settingsOpen ? 8 : this._config?.compact ? 2 : 4;
+    if (this._settingsOpen) return 8;
+    const controls = this._config ? controlsOf(this._config) : "full";
+    return controls === "compact" ? 2 : controls === "status" ? 3 : 4;
   }
 
   getGridOptions() {
@@ -361,11 +364,14 @@ export class LuminaCard extends BaseElement {
       return `<div class="card tone-alert">${header}${nowLine}</div>`;
     }
 
-    const panes = view.panes.length
-      ? this._config!.compact
+    const layout = controlsOf(this._config!);
+    const panes = !view.panes.length
+      ? ""
+      : layout === "compact"
         ? `<div class="panes compact">${view.panes.map((pane) => this._renderChip(pane, t)).join("")}</div>`
-        : `<div class="panes">${view.panes.map((pane) => this._renderPane(pane, t)).join("")}</div>`
-      : "";
+        : layout === "status"
+          ? `<div class="lines">${view.panes.map((pane) => this._renderLine(pane, t)).join("")}</div>`
+          : `<div class="panes">${view.panes.map((pane) => this._renderPane(pane, t)).join("")}</div>`;
     const ambient = view.ambient.length
       ? `<div class="ambient">${view.ambient
           .map(
@@ -449,17 +455,43 @@ export class LuminaCard extends BaseElement {
       </div>`;
   }
 
-  private _renderPane(pane: Pane, t: Translate): string {
-    const icon = paneIcon(pane);
+  /** Pastille Auto / Manuel / En pause : met en pause, rend la main ou réactive. */
+  private _renderPill(pane: Pane, t: Translate): string {
+    if (!pane.autoEntity) return "";
     const pillLabel =
       pane.auto === "auto" ? t("pill_auto") : pane.auto === "manual" ? t("pill_manual") : t("pill_paused");
     const pillTitle =
       pane.auto === "manual" ? t("tap_resume") : pane.auto === "paused" ? t("tap_enable") : t("tap_pause");
     const pillIcon: IconName = pane.auto === "auto" ? "auto" : pane.auto === "manual" ? "hand" : "pause";
-    const pill = pane.autoEntity
-      ? `<button class="pill pill-${pane.auto}" data-action="auto" data-kind="${pane.kind}" title="${esc(pillTitle)}"
-          aria-label="${esc(`${pane.title} : ${pillLabel}. ${pillTitle}`)}">${svg(pillIcon)}${esc(pillLabel)}</button>`
-      : "";
+    return `<button class="pill pill-${pane.auto}" data-action="auto" data-kind="${pane.kind}" title="${esc(pillTitle)}"
+          aria-label="${esc(`${pane.title} : ${pillLabel}. ${pillTitle}`)}">${svg(pillIcon)}${esc(pillLabel)}</button>`;
+  }
+
+  /**
+   * Ligne d'état (option `controls: status`) : ce que fait le groupe et ce que
+   * Lumina fera ensuite, sans commande d'appareil. Les autres cartes de la page
+   * commandent lumière, ventilateur et clim ; la pastille garde les gestes
+   * propres à Lumina (pause, rendre la main) et la valeur ouvre la fiche.
+   */
+  private _renderLine(pane: Pane, t: Translate): string {
+    const sp = pane.setpoint;
+    const value =
+      sp && pane.on ? `${pane.value} · ${formatValue(sp.value, sp.step, this._language)}\u00a0°C` : pane.value;
+    const style = `--level:${pane.level ?? (pane.on ? 100 : 0)};${pane.spin ? `--spin:${pane.spin.toFixed(2)}s;` : ""}`;
+    return `
+      <section class="pane line pane-${pane.kind} ${pane.on ? "on" : ""}" ${pane.mode ? `data-mode="${esc(pane.mode)}"` : ""} style="${style}">
+        <span class="pane-icon" aria-hidden="true">${svg(paneIcon(pane))}</span>
+        <button class="pane-value" data-action="more-info" data-entity="${esc(pane.entities[0])}">
+          <span class="line-head"><span class="pane-title">${esc(pane.title)}</span><span class="value">${esc(value)}</span></span>
+          <span class="hint">${esc(pane.hint)}</span>
+        </button>
+        ${this._renderPill(pane, t)}
+      </section>`;
+  }
+
+  private _renderPane(pane: Pane, t: Translate): string {
+    const icon = paneIcon(pane);
+    const pill = this._renderPill(pane, t);
     const level = pane.level ?? (pane.on ? 100 : 0);
     const slider = pane.setpoint
       ? this._renderSetpoint(pane.setpoint, t)

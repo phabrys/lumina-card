@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.0 — 2026-12-12
+
+- Nouvel affichage **État seulement** (`controls: status`), aussi dans l'éditeur : une ligne par groupe avec sa valeur, ce que Lumina fera ensuite et la pastille Auto / Manuel, sans interrupteur, curseur ni consigne. Pour une page où d'autres cartes commandent déjà lumière, ventilateur et clim. La clim y indique son mode et sa consigne (« Froid · 24,0 °C »), et la carte fait environ moitié moins haut.
+- L'option `compact: true` devient `controls: compact` ; l'ancienne écriture reste comprise, et l'éditeur la convertit au premier changement.
+
 ## 0.11.0 — 2026-12-12
 
 - Option **Masquer le nom de la pièce** (`hide_name: true`), aussi dans l'éditeur : pour une carte placée sous un titre de section ou dans la page de la pièce. La pastille Jour / Soirée / Nuit, le bouton Sommeil et la roue dentée restent en tête de carte.

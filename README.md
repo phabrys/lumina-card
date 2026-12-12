@@ -77,7 +77,8 @@ Options facultatives, aussi réglables depuis l'éditeur :
 
 | Option | Effet |
 |---|---|
-| `compact: true` | Chaque panneau devient une pastille : icône pour allumer ou éteindre, valeur qui ouvre la fiche, − / + pour la consigne de la clim, main pour rendre la main en contrôle manuel. Pas de curseur ni d'indication : pratique pour un tableau de bord qui regroupe toutes les pièces. |
+| `controls: status` | Une ligne d'état par groupe : valeur, ce que Lumina fera ensuite (« S'éteint 2 min après ton départ ») et la pastille Auto / Manuel, sans interrupteur, curseur ni consigne. Pour une page où d'autres cartes commandent déjà lumière, ventilateur et clim : Lumina n'y montre que ce qu'elle seule sait dire. La valeur ouvre toujours la fiche de l'appareil. |
+| `controls: compact` | Chaque panneau devient une pastille : icône pour allumer ou éteindre, valeur qui ouvre la fiche, − / + pour la consigne de la clim, main pour rendre la main en contrôle manuel. Pas de curseur ni d'indication : pratique pour un tableau de bord qui regroupe toutes les pièces. L'ancienne écriture `compact: true` reste comprise. |
 | `hide_panes: [fans, climate]` | Retire des panneaux de la carte (`lights`, `fans`, `climate`). Lumina continue de gérer ces groupes, et la phrase « maintenant » en parle toujours. |
 | `hide_settings: true` | Retire la roue dentée, par exemple sur une tablette murale partagée. |
 | `hide_name: true` | Retire le nom de la pièce quand la page ou un titre de section le donne déjà ; la pastille Jour / Soirée / Nuit et la roue dentée restent en tête de carte. |

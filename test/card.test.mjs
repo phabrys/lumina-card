@@ -253,6 +253,37 @@ test("option hide_name : en-tête sans nom, commandes gardées ; vide, il dispar
   assert.ok(broken.root.querySelector(".now"), "message d'erreur absent");
 });
 
+test("controls: status : une ligne d'état par groupe, sans commande d'appareil", async () => {
+  const { root, calls } = mount(
+    { climate: true, room: { lights_override_until: inSeconds(3600) } },
+    { controls: "status" },
+  );
+  assert.equal(root.querySelectorAll(".lines .pane.line").length, 3);
+  assert.ok(!$(root, '[data-action="toggle"]'), "interrupteur affiché");
+  assert.ok(!$(root, ".slider"), "curseur affiché");
+  assert.ok(!$(root, '[data-action="setpoint"]'), "consigne réglable affichée");
+  // La clim montre son mode et sa consigne, chaque ligne son indication
+  assert.equal($(root, ".pane-climate .value").textContent, "Froid · 24,0\u00a0°C");
+  assert.ok(
+    [...root.querySelectorAll(".line .hint")].every((hint) => hint.textContent.trim()),
+    "indication vide",
+  );
+  // La valeur ouvre la fiche, la pastille garde son geste Lumina
+  assert.equal($(root, ".pane-lights .pane-value").dataset.action, "more-info");
+  $(root, '.pill-manual[data-kind="lights"]').click();
+  await flush();
+  assert.deepEqual(calls, [{ domain: "button", service: "press", data: { entity_id: ENTITIES.resume } }]);
+  assert.equal(card.getCardSize(), 3);
+});
+
+test("controls l'emporte sur l'ancienne option compact", () => {
+  const { root } = mount({}, { compact: true, controls: "full" });
+  assert.ok($(root, ".slider"), "panneaux complets absents");
+  card.remove();
+  const legacy = mount({}, { compact: true });
+  assert.ok(legacy.root.querySelector(".panes.compact"), "compact: true n'est plus compris");
+});
+
 test("compact : la consigne de la clim se règle depuis la pastille", async () => {
   const { root, calls } = mount({ climate: true }, { compact: true });
   const minus = '.chip.pane-climate [data-action="setpoint"][data-dir="-1"]';
@@ -539,5 +570,26 @@ test("éditeur sans ha-form : la liste des pièces n'est pas réécrite à chaqu
   assert.equal(select.value, DEVICE);
   editor.hass = { ...hass, states: { ...hass.states } };
   assert.ok(editor.querySelector("select") === select, "liste réécrite");
+  editor.remove();
+});
+
+test("éditeur : controls remplace compact, et full, le défaut, n'est pas écrit", () => {
+  // Faux ha-form : seul le formulaire natif connaît le champ « controls ». Il
+  // reste défini après ce test, d'où sa place en fin de fichier.
+  customElements.define("ha-form", class extends window.HTMLElement {});
+  const editor = document.createElement("lumina-card-editor");
+  const configs = [];
+  editor.addEventListener("config-changed", (event) => configs.push(event.detail.config));
+  document.body.appendChild(editor);
+  editor.setConfig({ type: "custom:lumina-card", device: DEVICE, compact: true });
+  editor.hass = makeHass();
+  const form = editor.querySelector("ha-form");
+  assert.equal(form.data.controls, "compact");
+  const change = (value) =>
+    form.dispatchEvent(new window.CustomEvent("value-changed", { detail: { value: { ...form.data, ...value } } }));
+  change({ controls: "status" });
+  assert.deepEqual(configs.at(-1), { type: "custom:lumina-card", device: DEVICE, controls: "status" });
+  change({ controls: "full" });
+  assert.deepEqual(configs.at(-1), { type: "custom:lumina-card", device: DEVICE });
   editor.remove();
 });

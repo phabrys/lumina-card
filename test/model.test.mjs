@@ -750,6 +750,8 @@ test("configuration YAML : erreurs claires, configuration valide recopiée", () 
   assert.throws(() => validateConfig({ ...config, device: 12 }), /device doit être un texte/);
   assert.throws(() => validateConfig({ ...config, compact: "oui" }), /compact doit valoir true ou false/);
   assert.throws(() => validateConfig({ ...config, hide_name: 1 }), /hide_name doit valoir true ou false/);
+  assert.deepEqual(validateConfig({ ...config, controls: "status" }), { ...config, controls: "status" });
+  assert.throws(() => validateConfig({ ...config, controls: "lignes" }), /controls doit valoir full, compact, status/);
   assert.throws(
     () => validateConfig({ ...config, hide_panes: "lights" }),
     /hide_panes doit être une liste parmi lights, fans, climate/,

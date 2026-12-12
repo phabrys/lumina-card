@@ -124,8 +124,22 @@ export interface CardConfig {
   hide_panes?: PaneKind[];
   /** Pas de roue dentée : réglages inaccessibles depuis cette carte. */
   hide_settings?: boolean;
-  /** Panneaux réduits à une pastille : icône et valeur, sans curseur ni indication. */
+  /**
+   * Affichage des groupes : `full` (panneaux avec curseur), `compact` (pastilles
+   * avec commandes) ou `status` (lignes d'état sans commandes d'appareils, quand
+   * d'autres cartes de la page commandent déjà lumière, ventilateur et clim).
+   */
+  controls?: Controls;
+  /** Ancienne écriture de `controls: compact`, toujours acceptée. */
   compact?: boolean;
+}
+
+export type Controls = "full" | "compact" | "status";
+const CONTROLS: readonly Controls[] = ["full", "compact", "status"];
+
+/** Affichage retenu : `controls` l'emporte sur l'ancienne option `compact`. */
+export function controlsOf(config: CardConfig): Controls {
+  return config.controls ?? (config.compact ? "compact" : "full");
 }
 
 const PANE_KINDS: readonly PaneKind[] = ["lights", "fans", "climate"];
@@ -142,6 +156,9 @@ export function validateConfig(config: unknown): CardConfig {
   }
   for (const key of ["hide_name", "hide_ambient", "hide_settings", "compact"]) {
     if (c[key] !== undefined && typeof c[key] !== "boolean") throw new Error(`${key} doit valoir true ou false`);
+  }
+  if (c.controls !== undefined && !CONTROLS.includes(c.controls as Controls)) {
+    throw new Error(`controls doit valoir ${CONTROLS.join(", ")}`);
   }
   const panes = c.hide_panes;
   if (panes !== undefined && !(Array.isArray(panes) && panes.every((kind) => PANE_KINDS.includes(kind as PaneKind)))) {

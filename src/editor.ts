@@ -4,7 +4,7 @@
 
 import { BaseElement, esc } from "./dom.js";
 import type { StringKey, Translate } from "./i18n.js";
-import { languageOf, luminaDevices, translator, type CardConfig, type Hass } from "./model.js";
+import { controlsOf, languageOf, luminaDevices, translator, type CardConfig, type Hass } from "./model.js";
 
 export class LuminaCardEditor extends BaseElement {
   private _config: CardConfig = { type: "custom:lumina-card" };
@@ -28,7 +28,18 @@ export class LuminaCardEditor extends BaseElement {
       { name: "device", required: true, selector: { device: { filter: { integration: "lumina" } } } },
       { name: "name", selector: { text: {} } },
       { name: "hide_name", selector: { boolean: {} } },
-      { name: "compact", selector: { boolean: {} } },
+      {
+        name: "controls",
+        selector: {
+          select: {
+            mode: "dropdown",
+            options: (["full", "compact", "status"] as const).map((value) => ({
+              value,
+              label: t(`e_controls_${value}`),
+            })),
+          },
+        },
+      },
       {
         name: "hide_panes",
         selector: {
@@ -53,12 +64,16 @@ export class LuminaCardEditor extends BaseElement {
         this._form = document.createElement("ha-form") as HTMLElement & Record<string, unknown>;
         this._form.addEventListener("value-changed", (event) => {
           const value = (event as CustomEvent<{ value: CardConfig }>).detail.value;
-          this._update({ ...this._config, ...value });
+          // `controls` remplace l'ancienne option `compact`, et `full` est le défaut
+          const config: CardConfig = { ...this._config, ...value };
+          delete config.compact;
+          if (config.controls === "full") delete config.controls;
+          this._update(config);
         });
         this.appendChild(this._form);
       }
       this._form.hass = this._hass;
-      this._form.data = this._config;
+      this._form.data = { ...this._config, controls: controlsOf(this._config) };
       this._form.schema = this._schema(t);
       this._form.computeLabel = (field: { name: string }) => t(`e_${field.name}` as StringKey);
       return;

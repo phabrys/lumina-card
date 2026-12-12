@@ -1,4 +1,4 @@
-/*! Lumina Card 0.11.0 — https://github.com/phabrys/lumina-card — MIT
+/*! Lumina Card 0.12.0 — https://github.com/phabrys/lumina-card — MIT
  * Icônes : Material Design Icons (Apache 2.0). Fichier généré, ne pas modifier :
  * les sources sont dans src/. */
 // --- icons.ts ---
@@ -278,7 +278,10 @@ const fr = {
     e_name: "Nom affiché",
     e_hide_name: "Masquer le nom de la pièce",
     e_hide_ambient: "Masquer température, humidité et luminosité",
-    e_compact: "Affichage compact (sans curseurs ni indications)",
+    e_controls: "Affichage des groupes",
+    e_controls_full: "Panneaux avec curseurs",
+    e_controls_compact: "Pastilles compactes",
+    e_controls_status: "État seulement (commandes dans d'autres cartes)",
     e_hide_panes: "Groupes masqués sur cette carte",
     e_hide_settings: "Masquer la roue dentée des réglages",
 };
@@ -513,7 +516,10 @@ const en = {
     e_name: "Display name",
     e_hide_name: "Hide the room name",
     e_hide_ambient: "Hide temperature, humidity and light level",
-    e_compact: "Compact layout (no sliders or hints)",
+    e_controls: "Group layout",
+    e_controls_full: "Panels with sliders",
+    e_controls_compact: "Compact chips",
+    e_controls_status: "Status only (controls in other cards)",
     e_hide_panes: "Groups hidden on this card",
     e_hide_settings: "Hide the settings gear",
 };
@@ -542,6 +548,11 @@ function translator(language) {
 // calcule ce qui doit être affiché à un instant donné. Tout ce qui est décidé
 // ici est couvert par les tests (test/model.test.mjs).
 
+const CONTROLS = ["full", "compact", "status"];
+/** Affichage retenu : `controls` l'emporte sur l'ancienne option `compact`. */
+function controlsOf(config) {
+    return config.controls ?? (config.compact ? "compact" : "full");
+}
 const PANE_KINDS = ["lights", "fans", "climate"];
 /**
  * Vérifie la configuration écrite en YAML : une erreur claire vaut mieux
@@ -558,6 +569,9 @@ function validateConfig(config) {
     for (const key of ["hide_name", "hide_ambient", "hide_settings", "compact"]) {
         if (c[key] !== undefined && typeof c[key] !== "boolean")
             throw new Error(`${key} doit valoir true ou false`);
+    }
+    if (c.controls !== undefined && !CONTROLS.includes(c.controls)) {
+        throw new Error(`controls doit valoir ${CONTROLS.join(", ")}`);
     }
     const panes = c.hide_panes;
     if (panes !== undefined && !(Array.isArray(panes) && panes.every((kind) => PANE_KINDS.includes(kind)))) {
@@ -2049,6 +2063,32 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
 }
 .chip-manual svg { width: 16px; height: 16px; }
 
+/* Option controls: status : une ligne d'état par groupe, sans commande */
+.lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pane.line {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px 8px 8px;
+}
+.pane.line .pane-icon { width: 36px; height: 36px; flex: none; }
+.pane.line .pane-icon svg { width: 20px; height: 20px; }
+.pane.line .pane-value { flex: 1; gap: 2px; }
+.line-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.pane.line .pane-title { flex: none; }
+.pane.line .value { font-size: var(--ha-font-size-m, 0.95rem); }
+.pane.line .pill { flex: none; }
+
 /* Cartes étroites : panneaux empilés, réglages sur deux lignes */
 @container lumina (max-width: 300px) {
   .row { flex-wrap: wrap; }
@@ -2223,7 +2263,10 @@ class LuminaCard extends BaseElement {
         return this._hass;
     }
     getCardSize() {
-        return this._settingsOpen ? 8 : this._config?.compact ? 2 : 4;
+        if (this._settingsOpen)
+            return 8;
+        const controls = this._config ? controlsOf(this._config) : "full";
+        return controls === "compact" ? 2 : controls === "status" ? 3 : 4;
     }
     getGridOptions() {
         return { columns: 12, min_columns: 6, rows: "auto" };
@@ -2373,11 +2416,14 @@ class LuminaCard extends BaseElement {
         if (view.status !== "ok") {
             return `<div class="card tone-alert">${header}${nowLine}</div>`;
         }
-        const panes = view.panes.length
-            ? this._config.compact
+        const layout = controlsOf(this._config);
+        const panes = !view.panes.length
+            ? ""
+            : layout === "compact"
                 ? `<div class="panes compact">${view.panes.map((pane) => this._renderChip(pane, t)).join("")}</div>`
-                : `<div class="panes">${view.panes.map((pane) => this._renderPane(pane, t)).join("")}</div>`
-            : "";
+                : layout === "status"
+                    ? `<div class="lines">${view.panes.map((pane) => this._renderLine(pane, t)).join("")}</div>`
+                    : `<div class="panes">${view.panes.map((pane) => this._renderPane(pane, t)).join("")}</div>`;
         const ambient = view.ambient.length
             ? `<div class="ambient">${view.ambient
                 .map((item) => `<button class="ambient-item" data-action="more-info" data-entity="${esc(item.entity)}"${item.title ? ` title="${esc(item.title)}"` : ""}>${svg(item.icon)}<b>${esc(item.value)}</b>${item.detail ? `<span>${esc(item.detail)}</span>` : ""}</button>`)
@@ -2449,15 +2495,39 @@ class LuminaCard extends BaseElement {
           title="${esc(t("setpoint_up"))}" aria-label="${esc(t("setpoint_up"))}">${svg("plus")}</button>
       </div>`;
     }
-    _renderPane(pane, t) {
-        const icon = paneIcon(pane);
+    /** Pastille Auto / Manuel / En pause : met en pause, rend la main ou réactive. */
+    _renderPill(pane, t) {
+        if (!pane.autoEntity)
+            return "";
         const pillLabel = pane.auto === "auto" ? t("pill_auto") : pane.auto === "manual" ? t("pill_manual") : t("pill_paused");
         const pillTitle = pane.auto === "manual" ? t("tap_resume") : pane.auto === "paused" ? t("tap_enable") : t("tap_pause");
         const pillIcon = pane.auto === "auto" ? "auto" : pane.auto === "manual" ? "hand" : "pause";
-        const pill = pane.autoEntity
-            ? `<button class="pill pill-${pane.auto}" data-action="auto" data-kind="${pane.kind}" title="${esc(pillTitle)}"
-          aria-label="${esc(`${pane.title} : ${pillLabel}. ${pillTitle}`)}">${svg(pillIcon)}${esc(pillLabel)}</button>`
-            : "";
+        return `<button class="pill pill-${pane.auto}" data-action="auto" data-kind="${pane.kind}" title="${esc(pillTitle)}"
+          aria-label="${esc(`${pane.title} : ${pillLabel}. ${pillTitle}`)}">${svg(pillIcon)}${esc(pillLabel)}</button>`;
+    }
+    /**
+     * Ligne d'état (option `controls: status`) : ce que fait le groupe et ce que
+     * Lumina fera ensuite, sans commande d'appareil. Les autres cartes de la page
+     * commandent lumière, ventilateur et clim ; la pastille garde les gestes
+     * propres à Lumina (pause, rendre la main) et la valeur ouvre la fiche.
+     */
+    _renderLine(pane, t) {
+        const sp = pane.setpoint;
+        const value = sp && pane.on ? `${pane.value} · ${formatValue(sp.value, sp.step, this._language)}\u00a0°C` : pane.value;
+        const style = `--level:${pane.level ?? (pane.on ? 100 : 0)};${pane.spin ? `--spin:${pane.spin.toFixed(2)}s;` : ""}`;
+        return `
+      <section class="pane line pane-${pane.kind} ${pane.on ? "on" : ""}" ${pane.mode ? `data-mode="${esc(pane.mode)}"` : ""} style="${style}">
+        <span class="pane-icon" aria-hidden="true">${svg(paneIcon(pane))}</span>
+        <button class="pane-value" data-action="more-info" data-entity="${esc(pane.entities[0])}">
+          <span class="line-head"><span class="pane-title">${esc(pane.title)}</span><span class="value">${esc(value)}</span></span>
+          <span class="hint">${esc(pane.hint)}</span>
+        </button>
+        ${this._renderPill(pane, t)}
+      </section>`;
+    }
+    _renderPane(pane, t) {
+        const icon = paneIcon(pane);
+        const pill = this._renderPill(pane, t);
         const level = pane.level ?? (pane.on ? 100 : 0);
         const slider = pane.setpoint
             ? this._renderSetpoint(pane.setpoint, t)
@@ -2962,7 +3032,18 @@ class LuminaCardEditor extends BaseElement {
             { name: "device", required: true, selector: { device: { filter: { integration: "lumina" } } } },
             { name: "name", selector: { text: {} } },
             { name: "hide_name", selector: { boolean: {} } },
-            { name: "compact", selector: { boolean: {} } },
+            {
+                name: "controls",
+                selector: {
+                    select: {
+                        mode: "dropdown",
+                        options: ["full", "compact", "status"].map((value) => ({
+                            value,
+                            label: t(`e_controls_${value}`),
+                        })),
+                    },
+                },
+            },
             {
                 name: "hide_panes",
                 selector: {
@@ -2986,12 +3067,17 @@ class LuminaCardEditor extends BaseElement {
                 this._form = document.createElement("ha-form");
                 this._form.addEventListener("value-changed", (event) => {
                     const value = event.detail.value;
-                    this._update({ ...this._config, ...value });
+                    // `controls` remplace l'ancienne option `compact`, et `full` est le défaut
+                    const config = { ...this._config, ...value };
+                    delete config.compact;
+                    if (config.controls === "full")
+                        delete config.controls;
+                    this._update(config);
                 });
                 this.appendChild(this._form);
             }
             this._form.hass = this._hass;
-            this._form.data = this._config;
+            this._form.data = { ...this._config, controls: controlsOf(this._config) };
             this._form.schema = this._schema(t);
             this._form.computeLabel = (field) => t(`e_${field.name}`);
             return;
@@ -3047,5 +3133,5 @@ if (typeof customElements !== "undefined") {
             documentationURL: "https://github.com/phabrys/lumina-card",
         });
     }
-    console.info(`%c LUMINA-CARD %c ${"0.11.0"} `, "color:#fff;background:#f2a93b;font-weight:700;border-radius:3px 0 0 3px", "color:#f2a93b;background:#222;border-radius:0 3px 3px 0");
+    console.info(`%c LUMINA-CARD %c ${"0.12.0"} `, "color:#fff;background:#f2a93b;font-weight:700;border-radius:3px 0 0 3px", "color:#f2a93b;background:#222;border-radius:0 3px 3px 0");
 }

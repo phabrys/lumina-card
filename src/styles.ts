@@ -562,6 +562,32 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
 }
 .chip-manual svg { width: 16px; height: 16px; }
 
+/* Option controls: status : une ligne d'état par groupe, sans commande */
+.lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pane.line {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px 8px 8px;
+}
+.pane.line .pane-icon { width: 36px; height: 36px; flex: none; }
+.pane.line .pane-icon svg { width: 20px; height: 20px; }
+.pane.line .pane-value { flex: 1; gap: 2px; }
+.line-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.pane.line .pane-title { flex: none; }
+.pane.line .value { font-size: var(--ha-font-size-m, 0.95rem); }
+.pane.line .pill { flex: none; }
+
 /* Cartes étroites : panneaux empilés, réglages sur deux lignes */
 @container lumina (max-width: 300px) {
   .row { flex-wrap: wrap; }
