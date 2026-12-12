@@ -317,15 +317,21 @@ export class LuminaCard extends BaseElement {
 
   private _renderMain(view: RoomView, hasSettings: boolean): string {
     const t = this._t;
-    const header = `
-      <header class="head">
-        <div class="name">${esc(view.name)}</div>
-        ${view.status === "ok" ? (view.sleeping ? "" : this._renderPeriod(view)) + this._renderSleep(view) : ""}
-        ${
-          hasSettings && view.status === "ok"
-            ? `<button class="icon-btn" data-action="settings" title="${esc(t("settings"))}" aria-label="${esc(t("settings"))}">${svg("cog")}</button>`
-            : ""
-        }
+    // Sans nom (option hide_name), l'en-tête ne garde que ses commandes :
+    // pastilles à gauche, roue dentée à droite, et disparaît s'il n'en reste aucune.
+    const hideName = Boolean(this._config!.hide_name);
+    const controls = `${view.status === "ok" ? (view.sleeping ? "" : this._renderPeriod(view)) + this._renderSleep(view) : ""}${
+      hasSettings && view.status === "ok"
+        ? `<button class="icon-btn settings" data-action="settings" title="${esc(t("settings"))}" aria-label="${esc(t("settings"))}">${svg("cog")}</button>`
+        : ""
+    }`;
+    const header =
+      hideName && !controls
+        ? ""
+        : `
+      <header class="head${hideName ? " no-name" : ""}">
+        ${hideName ? "" : `<div class="name">${esc(view.name)}</div>`}
+        ${controls}
       </header>`;
 
     const now = view.now;

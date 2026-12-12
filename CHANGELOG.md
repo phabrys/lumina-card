@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.0 — 2026-12-12
+
+- Option **Masquer le nom de la pièce** (`hide_name: true`), aussi dans l'éditeur : pour une carte placée sous un titre de section ou dans la page de la pièce. La pastille Jour / Soirée / Nuit, le bouton Sommeil et la roue dentée restent en tête de carte.
+- La carte suit mieux le thème : les panneaux, les onglets et les choix des réglages s'arrondissent en proportion de l'arrondi des cartes (plus de panneaux gonflés avec un thème à 28 px), et le nom de la pièce et les valeurs prennent les tailles de texte du thème, accordées aux titres de section et aux tuiles voisines.
+
 ## 0.10.6 — 2026-11-04
 
 - Avec Lumina 0.20.1 : « S'éteint … après ton départ » indique le délai réel, allongé après des retours rapides. Avant cette version de Lumina, la carte garde le délai réglé.

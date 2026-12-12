@@ -27,6 +27,7 @@ export class LuminaCardEditor extends BaseElement {
     return [
       { name: "device", required: true, selector: { device: { filter: { integration: "lumina" } } } },
       { name: "name", selector: { text: {} } },
+      { name: "hide_name", selector: { boolean: {} } },
       { name: "compact", selector: { boolean: {} } },
       {
         name: "hide_panes",

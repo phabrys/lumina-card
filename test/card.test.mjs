@@ -238,6 +238,21 @@ test("options : compact, hide_settings", () => {
   assert.equal(card.getCardSize(), 2);
 });
 
+test("option hide_name : en-tête sans nom, commandes gardées ; vide, il disparaît", () => {
+  const { root } = mount({}, { hide_name: true });
+  assert.ok(!$(root, ".head .name"), "nom affiché");
+  assert.ok($(root, ".head.no-name .period"), "pastille de période absente");
+  assert.ok($(root, '.head [data-action="settings"]'), "roue dentée absente");
+  card.remove();
+  const bare = mount({}, { hide_name: true, hide_settings: true });
+  assert.ok(bare.root.querySelector(".head"), "pastilles retirées avec le nom");
+  card.remove();
+  // Pièce introuvable : ni nom ni commande, pas d'en-tête vide
+  const broken = mount({}, { hide_name: true, device: "inconnu" });
+  assert.ok(!broken.root.querySelector(".head"), "en-tête vide affiché");
+  assert.ok(broken.root.querySelector(".now"), "message d'erreur absent");
+});
+
 test("compact : la consigne de la clim se règle depuis la pastille", async () => {
   const { root, calls } = mount({ climate: true }, { compact: true });
   const minus = '.chip.pane-climate [data-action="setpoint"][data-dir="-1"]';

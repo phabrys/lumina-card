@@ -4,7 +4,16 @@
 export const STYLES = `
 :host {
   --lc-radius: var(--ha-card-border-radius, 12px);
-  --lc-inner-radius: calc(var(--lc-radius) - 2px);
+  /* Rayons concentriques : les panneaux sont à 16 px du bord de la carte, un
+     rayon presque égal à celui de la carte les ferait paraître gonflés avec
+     les thèmes très arrondis (28 px). */
+  --lc-inner-radius: clamp(8px, calc(var(--lc-radius) - 12px), 20px);
+  /* Tailles et graisses du thème (jetons de Home Assistant), pour que le nom
+     et les valeurs s'accordent aux titres de section et aux tuiles voisines. */
+  --lc-font-name: var(--ha-font-size-l, 1rem);
+  --lc-font-value: var(--ha-font-size-xl, 1.25rem);
+  --lc-weight-medium: var(--ha-font-weight-medium, 500);
+  --lc-weight-bold: var(--ha-font-weight-bold, 600);
   --lc-text: var(--primary-text-color, #1c1c1e);
   --lc-muted: var(--secondary-text-color, #6b6b72);
   --lc-divider: var(--divider-color, rgba(127, 127, 127, 0.2));
@@ -80,9 +89,8 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
 .name {
   flex: 1;
   min-width: 0;
-  font-size: 1.15rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: var(--lc-font-name);
+  font-weight: var(--lc-weight-bold);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -104,6 +112,8 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
 }
 .icon-btn:hover { background: var(--lc-surface); color: var(--lc-text); }
 .icon-btn svg { width: 20px; height: 20px; }
+/* Sans nom : pastilles à gauche, roue dentée poussée à droite */
+.head.no-name .settings { margin-left: auto; }
 
 .period {
   display: inline-flex;
@@ -160,7 +170,7 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
   flex: 1;
   min-width: 0;
   font-size: 0.95rem;
-  font-weight: 500;
+  font-weight: var(--lc-weight-medium);
   line-height: 1.3;
   font-variant-numeric: tabular-nums;
 }
@@ -294,8 +304,8 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
 }
 .pane-title { font-size: 0.8rem; color: var(--lc-muted); }
 .value {
-  font-size: 1.35rem;
-  font-weight: 600;
+  font-size: var(--lc-font-value);
+  font-weight: var(--lc-weight-bold);
   letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -376,7 +386,7 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
   display: flex;
   gap: 4px;
   padding: 4px;
-  border-radius: 12px;
+  border-radius: var(--lc-inner-radius);
   background: var(--lc-surface);
   overflow-x: auto;
   scrollbar-width: none;
@@ -390,7 +400,7 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
   min-width: max-content;
   height: 32px;
   padding: 0 10px;
-  border-radius: 9px;
+  border-radius: calc(var(--lc-inner-radius) - 4px);
   font-size: 0.8rem;
   font-weight: 500;
   color: var(--lc-muted);
@@ -497,12 +507,12 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
   display: flex;
   padding: 3px;
   gap: 2px;
-  border-radius: 10px;
+  border-radius: var(--lc-inner-radius);
   background: var(--lc-surface);
 }
 .segmented button {
   padding: 5px 10px;
-  border-radius: 8px;
+  border-radius: calc(var(--lc-inner-radius) - 3px);
   font-size: 0.78rem;
   color: var(--lc-muted);
 }

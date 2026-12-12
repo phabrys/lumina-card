@@ -1,4 +1,4 @@
-/*! Lumina Card 0.10.6 — https://github.com/phabrys/lumina-card — MIT
+/*! Lumina Card 0.11.0 — https://github.com/phabrys/lumina-card — MIT
  * Icônes : Material Design Icons (Apache 2.0). Fichier généré, ne pas modifier :
  * les sources sont dans src/. */
 // --- icons.ts ---
@@ -276,6 +276,7 @@ const fr = {
     // Éditeur
     e_device: "Pièce Lumina",
     e_name: "Nom affiché",
+    e_hide_name: "Masquer le nom de la pièce",
     e_hide_ambient: "Masquer température, humidité et luminosité",
     e_compact: "Affichage compact (sans curseurs ni indications)",
     e_hide_panes: "Groupes masqués sur cette carte",
@@ -510,6 +511,7 @@ const en = {
     d_h: "{n} h",
     e_device: "Lumina room",
     e_name: "Display name",
+    e_hide_name: "Hide the room name",
     e_hide_ambient: "Hide temperature, humidity and light level",
     e_compact: "Compact layout (no sliders or hints)",
     e_hide_panes: "Groups hidden on this card",
@@ -553,7 +555,7 @@ function validateConfig(config) {
         if (c[key] !== undefined && typeof c[key] !== "string")
             throw new Error(`${key} doit être un texte`);
     }
-    for (const key of ["hide_ambient", "hide_settings", "compact"]) {
+    for (const key of ["hide_name", "hide_ambient", "hide_settings", "compact"]) {
         if (c[key] !== undefined && typeof c[key] !== "boolean")
             throw new Error(`${key} doit valoir true ou false`);
     }
@@ -1489,7 +1491,16 @@ function formatDuration(value, unit, t) {
 const STYLES = `
 :host {
   --lc-radius: var(--ha-card-border-radius, 12px);
-  --lc-inner-radius: calc(var(--lc-radius) - 2px);
+  /* Rayons concentriques : les panneaux sont à 16 px du bord de la carte, un
+     rayon presque égal à celui de la carte les ferait paraître gonflés avec
+     les thèmes très arrondis (28 px). */
+  --lc-inner-radius: clamp(8px, calc(var(--lc-radius) - 12px), 20px);
+  /* Tailles et graisses du thème (jetons de Home Assistant), pour que le nom
+     et les valeurs s'accordent aux titres de section et aux tuiles voisines. */
+  --lc-font-name: var(--ha-font-size-l, 1rem);
+  --lc-font-value: var(--ha-font-size-xl, 1.25rem);
+  --lc-weight-medium: var(--ha-font-weight-medium, 500);
+  --lc-weight-bold: var(--ha-font-weight-bold, 600);
   --lc-text: var(--primary-text-color, #1c1c1e);
   --lc-muted: var(--secondary-text-color, #6b6b72);
   --lc-divider: var(--divider-color, rgba(127, 127, 127, 0.2));
@@ -1565,9 +1576,8 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
 .name {
   flex: 1;
   min-width: 0;
-  font-size: 1.15rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: var(--lc-font-name);
+  font-weight: var(--lc-weight-bold);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1589,6 +1599,8 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
 }
 .icon-btn:hover { background: var(--lc-surface); color: var(--lc-text); }
 .icon-btn svg { width: 20px; height: 20px; }
+/* Sans nom : pastilles à gauche, roue dentée poussée à droite */
+.head.no-name .settings { margin-left: auto; }
 
 .period {
   display: inline-flex;
@@ -1645,7 +1657,7 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
   flex: 1;
   min-width: 0;
   font-size: 0.95rem;
-  font-weight: 500;
+  font-weight: var(--lc-weight-medium);
   line-height: 1.3;
   font-variant-numeric: tabular-nums;
 }
@@ -1779,8 +1791,8 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
 }
 .pane-title { font-size: 0.8rem; color: var(--lc-muted); }
 .value {
-  font-size: 1.35rem;
-  font-weight: 600;
+  font-size: var(--lc-font-value);
+  font-weight: var(--lc-weight-bold);
   letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -1861,7 +1873,7 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
   display: flex;
   gap: 4px;
   padding: 4px;
-  border-radius: 12px;
+  border-radius: var(--lc-inner-radius);
   background: var(--lc-surface);
   overflow-x: auto;
   scrollbar-width: none;
@@ -1875,7 +1887,7 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
   min-width: max-content;
   height: 32px;
   padding: 0 10px;
-  border-radius: 9px;
+  border-radius: calc(var(--lc-inner-radius) - 4px);
   font-size: 0.8rem;
   font-weight: 500;
   color: var(--lc-muted);
@@ -1982,12 +1994,12 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
   display: flex;
   padding: 3px;
   gap: 2px;
-  border-radius: 10px;
+  border-radius: var(--lc-inner-radius);
   background: var(--lc-surface);
 }
 .segmented button {
   padding: 5px 10px;
-  border-radius: 8px;
+  border-radius: calc(var(--lc-inner-radius) - 3px);
   font-size: 0.78rem;
   color: var(--lc-muted);
 }
@@ -2326,13 +2338,18 @@ class LuminaCard extends BaseElement {
     }
     _renderMain(view, hasSettings) {
         const t = this._t;
-        const header = `
-      <header class="head">
-        <div class="name">${esc(view.name)}</div>
-        ${view.status === "ok" ? (view.sleeping ? "" : this._renderPeriod(view)) + this._renderSleep(view) : ""}
-        ${hasSettings && view.status === "ok"
-            ? `<button class="icon-btn" data-action="settings" title="${esc(t("settings"))}" aria-label="${esc(t("settings"))}">${svg("cog")}</button>`
-            : ""}
+        // Sans nom (option hide_name), l'en-tête ne garde que ses commandes :
+        // pastilles à gauche, roue dentée à droite, et disparaît s'il n'en reste aucune.
+        const hideName = Boolean(this._config.hide_name);
+        const controls = `${view.status === "ok" ? (view.sleeping ? "" : this._renderPeriod(view)) + this._renderSleep(view) : ""}${hasSettings && view.status === "ok"
+            ? `<button class="icon-btn settings" data-action="settings" title="${esc(t("settings"))}" aria-label="${esc(t("settings"))}">${svg("cog")}</button>`
+            : ""}`;
+        const header = hideName && !controls
+            ? ""
+            : `
+      <header class="head${hideName ? " no-name" : ""}">
+        ${hideName ? "" : `<div class="name">${esc(view.name)}</div>`}
+        ${controls}
       </header>`;
         const now = view.now;
         const action = now.action
@@ -2944,6 +2961,7 @@ class LuminaCardEditor extends BaseElement {
         return [
             { name: "device", required: true, selector: { device: { filter: { integration: "lumina" } } } },
             { name: "name", selector: { text: {} } },
+            { name: "hide_name", selector: { boolean: {} } },
             { name: "compact", selector: { boolean: {} } },
             {
                 name: "hide_panes",
@@ -3029,5 +3047,5 @@ if (typeof customElements !== "undefined") {
             documentationURL: "https://github.com/phabrys/lumina-card",
         });
     }
-    console.info(`%c LUMINA-CARD %c ${"0.10.6"} `, "color:#fff;background:#f2a93b;font-weight:700;border-radius:3px 0 0 3px", "color:#f2a93b;background:#222;border-radius:0 3px 3px 0");
+    console.info(`%c LUMINA-CARD %c ${"0.11.0"} `, "color:#fff;background:#f2a93b;font-weight:700;border-radius:3px 0 0 3px", "color:#f2a93b;background:#222;border-radius:0 3px 3px 0");
 }

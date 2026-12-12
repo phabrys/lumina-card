@@ -117,6 +117,8 @@ export interface CardConfig {
   /** Alternative en YAML : n'importe quelle entité Lumina de la pièce. */
   entity?: string;
   name?: string;
+  /** Pas de nom en tête de carte, quand la page ou la section nomme déjà la pièce. */
+  hide_name?: boolean;
   hide_ambient?: boolean;
   /** Groupes sans panneau sur cette carte (Lumina continue de les gérer). */
   hide_panes?: PaneKind[];
@@ -138,7 +140,7 @@ export function validateConfig(config: unknown): CardConfig {
   for (const key of ["device", "entity", "name"]) {
     if (c[key] !== undefined && typeof c[key] !== "string") throw new Error(`${key} doit être un texte`);
   }
-  for (const key of ["hide_ambient", "hide_settings", "compact"]) {
+  for (const key of ["hide_name", "hide_ambient", "hide_settings", "compact"]) {
     if (c[key] !== undefined && typeof c[key] !== "boolean") throw new Error(`${key} doit valoir true ou false`);
   }
   const panes = c.hide_panes;

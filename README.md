@@ -33,7 +33,7 @@ Une pièce sans ventilateur ni clim n'affiche que la lumière, et les réglages 
 
 Dans les réglages, les boutons − / + avancent par pas adaptés à la valeur (5 lx près de 50 lx, 50 lx vers 300 lx, 0,5 °C pour un seuil de température…). La valeur est envoyée une fois que tu arrêtes d'appuyer, et toucher la valeur ouvre la fiche pour une saisie exacte.
 
-Le curseur se manie aussi au clavier (flèches, Origine, Fin), et la carte suit les thèmes clair et sombre de Home Assistant. Elle est en français, avec l'anglais pour les autres langues.
+Le curseur se manie aussi au clavier (flèches, Origine, Fin), et la carte suit les thèmes clair et sombre de Home Assistant, y compris leur arrondi des cartes et leurs tailles de texte. Elle est en français, avec l'anglais pour les autres langues.
 
 ## Prérequis
 
@@ -80,6 +80,7 @@ Options facultatives, aussi réglables depuis l'éditeur :
 | `compact: true` | Chaque panneau devient une pastille : icône pour allumer ou éteindre, valeur qui ouvre la fiche, − / + pour la consigne de la clim, main pour rendre la main en contrôle manuel. Pas de curseur ni d'indication : pratique pour un tableau de bord qui regroupe toutes les pièces. |
 | `hide_panes: [fans, climate]` | Retire des panneaux de la carte (`lights`, `fans`, `climate`). Lumina continue de gérer ces groupes, et la phrase « maintenant » en parle toujours. |
 | `hide_settings: true` | Retire la roue dentée, par exemple sur une tablette murale partagée. |
+| `hide_name: true` | Retire le nom de la pièce quand la page ou un titre de section le donne déjà ; la pastille Jour / Soirée / Nuit et la roue dentée restent en tête de carte. |
 
 ## Développement
 
