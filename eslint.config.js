@@ -16,7 +16,13 @@ export default tseslint.config(
   {
     files: ["scripts/**/*.mjs", "test/**/*.mjs"],
     languageOptions: {
-      globals: { console: "readonly", process: "readonly", setTimeout: "readonly", URL: "readonly" },
+      globals: {
+        Buffer: "readonly",
+        console: "readonly",
+        process: "readonly",
+        setTimeout: "readonly",
+        URL: "readonly",
+      },
     },
     // « _ » : valeur écartée exprès (déstructuration pour retirer une clé)
     rules: { "no-unused-vars": ["error", { varsIgnorePattern: "^_$" }] },

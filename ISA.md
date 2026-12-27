@@ -3,7 +3,7 @@ name: "Lumina Card"
 task: "Projet Lumina Card : état idéal"
 slug: lumina-card
 phase: scoping
-progress: 0/21
+progress: 0/24
 started: 2026-12-27T14:30:00Z
 updated: 2026-12-27T14:30:00Z
 ---
@@ -97,6 +97,9 @@ Une pièce Lumina expose des dizaines d'entités. Affichées telles quelles, ell
 | ISC-19 | manual | captures dans un vrai navigateur aux deux largeurs et dans les deux thèmes | aucun débordement | manual | literal |
 | ISC-20 | bash | la commande réussit | 0 échec | `npm run build && node --test --test-name-pattern="hors de la pièce" test/card.test.mjs` | literal |
 | ISC-21 | bash | la commande réussit | 0 échec | `npm run build && node --test --test-name-pattern="pendant la saisie" test/card.test.mjs` | literal |
+| ISC-22 | bash | la commande réussit | 0 échec | `npm run build && node --test --test-name-pattern="glisser interrompu" test/card.test.mjs` | literal |
+| ISC-23 | bash | taille du fichier livré | < 100 000 octets | `npm run build && test $(wc -c < dist/lumina-card.js) -lt 100000` | literal |
+| ISC-24 | bash | la commande réussit | 0 échec | `npm run build && node --test --test-name-pattern="les styles restent en place" test/card.test.mjs` | literal |
 
 ## Harness
 
@@ -112,6 +115,8 @@ Why: livrer un fichier sûr, à jour et compatible.
 - [ ] ISC-3: Aucun module n'importe un module placé après lui ; l'assemblage échoue sinon.
 - [ ] ISC-4: Types, lint et mise en forme passent.
 - [ ] ISC-5: Face à une version plus ancienne de Lumina, les fonctions absentes disparaissent sans erreur.
+- [ ] ISC-23: Le fichier livré est compacté et pèse moins de 100 Ko.
+- [ ] ISC-24: Un redessin ne recharge pas les styles.
 
 ### F1 · Phrase et notes
 Why: comprendre la pièce sans interpréter des états bruts.
@@ -133,6 +138,7 @@ Why: agir une fois et voir l'effet aussitôt.
 - [ ] ISC-12: Chaque bouton appelle le service attendu.
 - [ ] ISC-13: Un appel en échec affiche une erreur.
 - [ ] ISC-14: Curseurs et onglets se manient au clavier, et le focus survit à un redessin.
+- [ ] ISC-22: Un glisser interrompu par la disparition de la carte n'envoie rien et ne la fige pas.
 
 ### F4 · Réglages et configuration
 Why: adapter la pièce et la carte sans quitter le tableau de bord.
@@ -157,6 +163,7 @@ Why: vérifier le sommet visé auprès de ceux qui regardent la carte.
 - 2026-12-27 : critères tirés du README, du code et des tests existants ; aucun n'est encore ratifié.
 - 2026-12-27 : la phrase L3, déduite du dépôt, a été validée ; L2 et L1 en sont le développement, encore à relire.
 - 2026-12-27 : l'hystérésis vient de l'attribut `temperature_hysteresis` ; 1 °C reste la valeur de repli.
+- 2026-12-27 : `<ha-card>` est toujours recréé à chaque redessin, seuls les styles restent ; le redessin partiel est écarté, trop risqué pour le gain.
 
 ## Remaining Work
 

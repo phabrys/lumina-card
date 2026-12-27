@@ -593,3 +593,38 @@ test("éditeur : controls remplace compact, et full, le défaut, n'est pas écri
   assert.deepEqual(configs.at(-1), { type: "custom:lumina-card", device: DEVICE });
   editor.remove();
 });
+
+/** Pose le doigt sur le curseur d'un groupe, sans le lever. */
+function grab(root, kind) {
+  const slider = $(root, `.slider[data-kind="${kind}"]`);
+  slider.setPointerCapture = () => {};
+  const event = new window.PointerEvent("pointerdown", { bubbles: true, composed: true });
+  Object.assign(event, { clientX: 5, button: 0, pointerId: 1 });
+  slider.dispatchEvent(event);
+  return slider;
+}
+
+test("glisser interrompu : la carte qui disparaît puis revient n'est pas figée et n'envoie rien", async () => {
+  const { card, hass, calls, root } = mount();
+  const slider = grab(root, "lights");
+  card.remove();
+  slider.dispatchEvent(new window.Event("pointerup")); // doigt levé trop tard
+  document.body.appendChild(card);
+  const id = Object.keys(hass.states).find((entity) => entity.startsWith("light."));
+  card.hass = { ...hass, states: { ...hass.states, [id]: { ...hass.states[id], state: "off", attributes: {} } } };
+  assert.ok(!$(root, ".pane-lights").classList.contains("on"));
+  mock.timers.tick(10_000);
+  await flush();
+  assert.deepEqual(calls, []);
+});
+
+test("redessin : les styles restent en place, seul le contenu est remplacé", () => {
+  const { root } = mount();
+  const style = $(root, "style");
+  const content = $(root, "ha-card");
+  openSettings(root);
+  assert.equal($(root, "style"), style);
+  assert.notEqual($(root, "ha-card"), content);
+  assert.equal(root.querySelectorAll("style").length, 1);
+  assert.equal(root.querySelectorAll("ha-card").length, 1);
+});

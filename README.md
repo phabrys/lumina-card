@@ -85,7 +85,7 @@ Options facultatives, aussi réglables depuis l'éditeur :
 
 ## Développement
 
-Les sources sont en TypeScript, dans `src/`. Il n'y a aucune dépendance à l'exécution : `npm run build` compile avec `tsc` et assemble le tout dans `dist/lumina-card.js`.
+Les sources sont en TypeScript, dans `src/`. Il n'y a aucune dépendance à l'exécution : `npm run build` compile avec `tsc`, assemble le tout et le compacte avec `esbuild` dans `dist/lumina-card.js`.
 
 ```bash
 npm install
