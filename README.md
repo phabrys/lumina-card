@@ -95,7 +95,7 @@ python3 -m http.server 8765    # puis http://localhost:8765/demo/
 
 La page `demo/` affiche la carte dans ses principaux états, en thème clair et sombre, avec un faux Home Assistant.
 
-`src/model.ts` décide de ce qui est affiché à un instant donné, sans toucher au DOM (`test/model.test.mjs`). `src/card.ts` dessine et transmet les gestes à Home Assistant ; ses tests (`test/card.test.mjs`) tournent dans un DOM simulé par [happy-dom](https://github.com/capricorn86/happy-dom), avec une horloge simulée pour les envois différés et les comptes à rebours. happy-dom ne sert qu'aux tests : la carte n'a toujours aucune dépendance.
+`src/view.ts` décide de ce qui est affiché à un instant donné, avec `src/panes.ts` pour les panneaux et `src/settings.ts` pour les réglages, sans toucher au DOM (`test/model.test.mjs`). `src/render.ts` et `src/render-settings.ts` en font du HTML. `src/card.ts` garde l'état de la carte et transmet les gestes à Home Assistant ; ses tests (`test/card.test.mjs`) tournent dans un DOM simulé par [happy-dom](https://github.com/capricorn86/happy-dom), avec une horloge simulée pour les envois différés et les comptes à rebours. happy-dom ne sert qu'aux tests : la carte n'a toujours aucune dépendance.
 
 Les versions sont publiées automatiquement : quand la CI réussit sur `main` avec un nouveau numéro de version dans `package.json`, la release GitHub est créée à partir du `CHANGELOG.md`, avec `lumina-card.js` en pièce jointe.
 

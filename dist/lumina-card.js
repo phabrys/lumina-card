@@ -33,6 +33,9 @@ const ICONS = {
     climateOff: "M11 5.12L9.29 3.41L10.71 2L12 3.29L13.29 2L14.71 3.41L13 5.12V7.38L15.45 8.82L17.45 7.69L18.07 5.36L20 5.88L19.54 7.65L21.31 8.12L20.79 10.05L18.46 9.43L16.46 10.56V13.26L14.5 11.3V10.56L12.74 9.54L10.73 7.53L11 7.38V5.12M18.46 14.57L16.87 13.67L19.55 16.35L21.3 15.88L20.79 13.95L18.46 14.57M13 16.62V18.88L14.7 20.59L13.29 22L12 20.71L10.71 22L9.29 20.59L11 18.88V16.62L8.55 15.18L6.55 16.31L5.93 18.64L4 18.12L4.47 16.36L2.7 15.89L3.22 13.96L5.55 14.58L7.55 13.45V10.56L5.55 9.43L3.22 10.05L2.7 8.12L4.47 7.65L4 5.89L1.11 3L2.39 1.73L22.11 21.46L20.84 22.73L14.1 16L13 16.62M12 14.89L12.63 14.5L9.5 11.39V13.44L12 14.89Z",
     sleep: "M23,12H17V10L20.39,6H17V4H23V6L19.62,10H23V12M15,16H9V14L12.39,10H9V8H15V10L11.62,14H15V16M7,20H1V18L4.39,14H1V12H7V14L3.62,18H7V20Z",
 };
+function svg(name) {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
+}
 
 // --- i18n.ts ---
 // Textes de la carte. Le français est la langue de référence ; l'anglais sert
@@ -543,960 +546,21 @@ function translator(language) {
     return t;
 }
 
-// --- model.ts ---
-// Logique de la carte, sans DOM : retrouve les entités d'une pièce Lumina et
-// calcule ce qui doit être affiché à un instant donné. Tout ce qui est décidé
-// ici est couvert par les tests (test/model.test.mjs).
-
-const CONTROLS = ["full", "compact", "status"];
-/** Affichage retenu : `controls` l'emporte sur l'ancienne option `compact`. */
-function controlsOf(config) {
-    return config.controls ?? (config.compact ? "compact" : "full");
-}
-const PANE_KINDS = ["lights", "fans", "climate"];
+// --- dom.ts ---
+// Outils communs à la carte et à son éditeur.
 /**
- * Vérifie la configuration écrite en YAML : une erreur claire vaut mieux
- * qu'une carte vide. Home Assistant affiche le message dans une carte d'erreur.
+ * Classe de base des éléments : HTMLElement dans le navigateur, une classe
+ * vide ailleurs (le modèle est testé sous Node, sans DOM).
  */
-function validateConfig(config) {
-    if (!config || typeof config !== "object" || Array.isArray(config))
-        throw new Error("Configuration invalide");
-    const c = config;
-    for (const key of ["device", "entity", "name"]) {
-        if (c[key] !== undefined && typeof c[key] !== "string")
-            throw new Error(`${key} doit être un texte`);
-    }
-    for (const key of ["hide_name", "hide_ambient", "hide_settings", "compact"]) {
-        if (c[key] !== undefined && typeof c[key] !== "boolean")
-            throw new Error(`${key} doit valoir true ou false`);
-    }
-    if (c.controls !== undefined && !CONTROLS.includes(c.controls)) {
-        throw new Error(`controls doit valoir ${CONTROLS.join(", ")}`);
-    }
-    const panes = c.hide_panes;
-    if (panes !== undefined && !(Array.isArray(panes) && panes.every((kind) => PANE_KINDS.includes(kind)))) {
-        throw new Error(`hide_panes doit être une liste parmi ${PANE_KINDS.join(", ")}`);
-    }
-    return { ...c };
-}
-/** Appareils Lumina présents (une pièce = un appareil). */
-function luminaDevices(hass) {
-    const ids = new Set();
-    for (const entry of Object.values(hass.entities ?? {})) {
-        if (entry.platform === "lumina" && entry.device_id)
-            ids.add(entry.device_id);
-    }
-    return [...ids];
-}
-/** Appareil de la pièce, depuis `device` ou à défaut depuis `entity`. */
-function deviceOf(hass, config) {
-    if (config.device)
-        return config.device;
-    if (config.entity)
-        return hass.entities?.[config.entity]?.device_id ?? undefined;
-    return undefined;
-}
-/** Pièces déjà résolues, par registre : Home Assistant remplace l'objet
- * `hass.entities` à chaque changement du registre, pas à chaque changement d'état. */
-const roomCache = new WeakMap();
-/** Entités Lumina d'un appareil, indexées par clé de traduction. */
-function resolveRoom(hass, deviceId) {
-    if (!deviceId)
-        return {};
-    const registry = hass.entities ?? {};
-    let rooms = roomCache.get(registry);
-    if (!rooms)
-        roomCache.set(registry, (rooms = new Map()));
-    let room = rooms.get(deviceId);
-    if (room)
-        return room;
-    room = {};
-    for (const entry of Object.values(registry)) {
-        if (entry.platform === "lumina" && entry.device_id === deviceId && entry.translation_key) {
-            room[entry.translation_key] = entry.entity_id;
-        }
-    }
-    rooms.set(deviceId, room);
-    return room;
-}
-/** Entités de la pièce nommées par le capteur d'état : appareils, détecteurs, capteurs. */
-function roomStateEntities(a) {
-    const lists = [a.lights, a.fans, a.climates, a.presence_sensors, a.presence_hold_entities];
-    const singles = [a.illuminance_sensor, a.temperature_sensor, a.humidity_sensor, a.sleep_entity];
-    return [...lists.flatMap((ids) => ids ?? []), ...singles.filter((id) => !!id)];
-}
-function roomName(hass, config, room) {
-    if (config.name)
-        return config.name;
-    const deviceId = deviceOf(hass, config);
-    const device = deviceId ? hass.devices?.[deviceId] : undefined;
-    const areaId = device?.area_id ?? (room.room_state ? hass.entities?.[room.room_state]?.area_id : undefined);
-    if (areaId && hass.areas?.[areaId])
-        return hass.areas[areaId].name;
-    return device?.name_by_user || device?.name || "Lumina";
-}
-/** Note d'un groupe dont l'automatisme est en pause. */
-const PAUSED_NOTE = {
-    lights: "note_lights_paused",
-    fans: "note_fans_paused",
-    climate: "note_climate_paused",
+const BaseElement = globalThis.HTMLElement ?? class {
 };
-/** Échéance en pièce vide de l'action sur la clim ; à défaut, la consigne relevée (ou abaissée). */
-const CLIMATE_VACANT_IN = { off: "climate_off_in", eco: "climate_eco_in" };
-const CLIMATE_VACANT_AFTER = {
-    off: "hint_climate_off_after",
-    eco: "hint_climate_eco_after",
-};
-/** Mode de la clim affiché dans son panneau. */
-const HVAC_MODES = {
-    cool: "hvac_cool",
-    heat: "hvac_heat",
-    heat_cool: "hvac_auto",
-    auto: "hvac_auto",
-    dry: "hvac_dry",
-    fan_only: "hvac_fan_only",
-};
-/** États d'une clim qui ne la comptent pas comme allumée. */
-const CLIMATE_OFF = new Set(["off", "unavailable", "unknown"]);
-const HOLD_INACTIVE = new Set(["off", "idle", "standby", "paused", "unavailable", "unknown", "not_home", "closed"]);
-function parseDate(value) {
-    if (typeof value !== "string" && !(value instanceof Date))
-        return null;
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? null : date;
-}
-function num(hass, entityId) {
-    if (!entityId)
-        return null;
-    const state = hass.states[entityId];
-    if (!state || state.state === "unavailable" || state.state === "unknown")
-        return null;
-    const value = Number(state.state);
-    return Number.isFinite(value) ? value : null;
-}
-function isOn(hass, entityId) {
-    return !!entityId && hass.states[entityId]?.state === "on";
-}
-function friendly(hass, entityId) {
-    return hass.states[entityId]?.attributes.friendly_name ?? entityId;
-}
-/** « 45 s », « 1:24 », « 1 h 05 » */
-function formatCountdown(ms) {
-    const total = Math.max(0, Math.ceil(ms / 1000));
-    if (total < 60)
-        return `${total} s`;
-    const hours = Math.floor(total / 3600);
-    const minutes = Math.floor((total % 3600) / 60);
-    const seconds = total % 60;
-    if (hours > 0)
-        return `${hours} h ${String(minutes).padStart(2, "0")}`;
-    return `${minutes}:${String(seconds).padStart(2, "0")}`;
-}
-function formatClock(date, language) {
-    return date.toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" });
-}
-/** Nombre dans la langue de l'interface, avec au plus `digits` décimales (et au moins `minDigits`). */
-function formatNumber(value, language, digits = 0, minDigits = 0) {
-    return value.toLocaleString(language, { maximumFractionDigits: digits, minimumFractionDigits: minDigits });
-}
-/** Moyenne, null pour une liste vide. */
-function average(values) {
-    return values.length ? values.reduce((x, y) => x + y, 0) / values.length : null;
-}
-function languageOf(hass) {
-    return hass.locale?.language ?? hass.language ?? "fr";
-}
-/**
- * Calcule l'affichage d'une pièce. `now` est passé explicitement pour que les
- * comptes à rebours soient testables.
- */
-function buildView(hass, config, now, pending = {}) {
-    const language = languageOf(hass);
-    const t = translator(language);
-    const room = resolveRoom(hass, deviceOf(hass, config));
-    const name = roomName(hass, config, room);
-    const empty = {
-        name,
-        night: false,
-        evening: false,
-        forcedNight: false,
-        sleeping: false,
-        notes: [],
-        panes: [],
-        ambient: [],
-        ticking: false,
-        entities: room,
-    };
-    if (!room.room_state) {
-        return { ...empty, status: "missing", now: { text: t("missing"), icon: "alert", tone: "alert" } };
-    }
-    const roomState = hass.states[room.room_state];
-    if (!roomState || roomState.state === "unavailable" || roomState.state === "unknown") {
-        return { ...empty, status: "unavailable", now: { text: t("unavailable"), icon: "alert", tone: "alert" } };
-    }
-    const ctx = viewContext(hass, room, roomState, t, language, now);
-    const groups = groupStates(ctx);
-    const { line, notes, ticking } = nowState(ctx, groups, vacantSchedule(ctx));
-    // Un détecteur muet passe devant tout : la pièce ne peut plus être suivie correctement.
-    const sensorNote = deadSensorsNote(ctx);
-    return {
-        status: "ok",
-        name,
-        night: ctx.night,
-        evening: ctx.a.period === "evening",
-        forcedNight: isOn(hass, room.forced_night),
-        sleeping: ctx.sleeping,
-        now: line,
-        notes: [...(sensorNote ? [sensorNote] : []), ...notes, ...secondaryNotes(ctx, groups, line)],
-        panes: buildPanes(ctx, groups, config, pending),
-        ambient: config.hide_ambient ? [] : ambient(ctx),
-        ticking,
-        entities: room,
-    };
-}
-function viewContext(hass, room, roomState, t, language, now) {
-    const a = roomState.attributes;
-    const night = a.period === "night";
-    // En sommeil, Lumina applique les réglages de nuit, sieste comprise.
-    const sleeping = a.sleeping === true;
-    return {
-        hass,
-        room,
-        a,
-        t,
-        language,
-        now,
-        night,
-        nightRules: night || sleeping,
-        sleeping,
-        // « En sommeil » et « Contrôle manuel » ne disent pas si la pièce est occupée.
-        occupied: typeof a.occupied === "boolean" ? a.occupied : roomState.state !== "vacant",
-        presumed: sleeping && a.presumed_occupied === true,
-        wake: Array.isArray(a.overrides_until_wake),
-        clock: (date) => formatClock(date, language),
-        countdown: (date) => formatCountdown(date.getTime() - now.getTime()),
-    };
-}
-/** Groupes présents dans la pièce, avec leur automatisme et leur contrôle manuel. */
-function groupStates(ctx) {
-    const { hass, room, a, t, night, wake } = ctx;
-    // Contrôles manuels « jusqu'au réveil » (Lumina 0.10), « jusqu'au matin »
-    // publiés depuis 0.9.2, déduits de l'heure de fin de nuit avant.
-    const morningKinds = wake ? a.overrides_until_wake : a.overrides_until_morning;
-    const untilMorning = (kind, until) => Array.isArray(morningKinds)
-        ? morningKinds.includes(kind)
-        : night && isOn(hass, room.night_override_until_morning) && !!until && isNightEnd(hass, room.night_end, until);
-    const specs = [
-        {
-            kind: "lights",
-            ids: a.lights,
-            autoEntity: room.auto_lights,
-            overrideUntil: a.lights_override_until,
-            word: t("w_lights"),
-        },
-        {
-            kind: "fans",
-            ids: a.fans,
-            autoEntity: room.auto_fans,
-            overrideUntil: a.fans_override_until,
-            word: t("w_fans"),
-        },
-        {
-            kind: "climate",
-            ids: a.climates,
-            autoEntity: room.auto_climate,
-            overrideUntil: a.climate_override_until,
-            word: t("w_climate"),
-        },
-    ];
-    return specs
-        .filter((spec) => spec.ids?.length)
-        .map(({ kind, ids, autoEntity, overrideUntil, word }) => {
-        const auto = autoState(hass, autoEntity, overrideUntil);
-        const until = parseDate(overrideUntil);
-        const manual = auto === "manual";
-        return {
-            kind,
-            ids: ids ?? [],
-            auto,
-            until,
-            word,
-            morning: manual && untilMorning(kind, until),
-            untilVacant: manual && !!a.overrides_until_vacant?.includes(kind),
-        };
-    });
-}
-/** Échéances en pièce vide, de la plus proche à la plus lointaine : extinctions, puis action sur la clim. */
-function vacantSchedule(ctx) {
-    const { hass, a, t } = ctx;
-    const scheduled = [];
-    const lightsOffAt = parseDate(a.lights_off_at);
-    const fansOffAt = parseDate(a.fans_off_at);
-    const climateAt = parseDate(a.climate_vacant_at);
-    if (lightsOffAt)
-        scheduled.push({ at: lightsOffAt, text: (d) => t("lights_off_in", { t: d }) });
-    if (fansOffAt)
-        scheduled.push({ at: fansOffAt, text: (d) => t("fans_off_in", { t: d }) });
-    const climateIds = a.climates ?? [];
-    const climateOn = climateIds.some((id) => isClimateOn(hass.states[id]));
-    const action = a.climate_vacant_action;
-    if (climateAt && climateOn && action && action !== "none") {
-        const heating = climateIds.some((id) => hass.states[id]?.state === "heat");
-        const key = CLIMATE_VACANT_IN[action] ?? (heating ? "climate_setback_heat_in" : "climate_setback_in");
-        scheduled.push({ at: climateAt, text: (d) => t(key, { t: d }) });
-    }
-    return scheduled.sort((x, y) => x.at.getTime() - y.at.getTime());
-}
-/** Phrase principale : la situation la plus importante de la pièce, avec ses notes. */
-function nowState(ctx, groups, scheduled) {
-    const { hass, a, t, night, occupied, countdown } = ctx;
-    const lightsOffAt = parseDate(a.lights_off_at);
-    const vacancyAt = parseDate(a.vacancy_at);
-    const manual = groups.filter((g) => g.auto === "manual");
-    if (a.lights_warning && lightsOffAt) {
-        return {
-            line: { text: t("warning", { t: countdown(lightsOffAt) }), icon: "timer", tone: "countdown" },
-            notes: [t("note_warning")],
-            ticking: true,
-        };
-    }
-    if (ctx.sleeping)
-        return sleepState(ctx, manual, scheduled);
-    if (manual.length)
-        return { line: manualLine(ctx, manual), notes: [], ticking: false };
-    if (a.vacancy_pending && vacancyAt) {
-        return {
-            line: { text: t("vacancy", { t: countdown(vacancyAt) }), icon: "timerOutline", tone: "countdown" },
-            notes: [],
-            ticking: true,
-        };
-    }
-    if (!occupied && scheduled.length) {
-        const [first, ...rest] = scheduled;
-        return {
-            line: { text: first.text(countdown(first.at)), icon: "timerOutline", tone: "countdown" },
-            notes: rest.map((next) => next.text(countdown(next.at))),
-            ticking: true,
-        };
-    }
-    if (groups.length && groups.every((g) => g.auto === "paused")) {
-        return {
-            line: { text: t("paused"), icon: "pause", tone: "calm", action: { kind: "enable", label: t("enable") } },
-            notes: [],
-            ticking: false,
-        };
-    }
-    // Pièce gardée occupée par une entité de maintien (TV…), sans détecteur actif
-    if (occupied && a.presence_hold_active && !(a.presence_sensors ?? []).some((e) => isOn(hass, e))) {
-        const holder = (a.presence_hold_entities ?? []).find((e) => {
-            const state = hass.states[e];
-            return state && !HOLD_INACTIVE.has(state.state);
-        });
-        return {
-            line: { text: t("hold", { name: holder ? friendly(hass, holder) : "…" }), icon: "tv", tone: "occupied" },
-            notes: [],
-            ticking: false,
-        };
-    }
-    const line = occupied
-        ? night
-            ? { text: t("occupied_night"), icon: "moon", tone: "night" }
-            : { text: t("occupied"), icon: "account", tone: "occupied" }
-        : night
-            ? { text: t("vacant_night"), icon: "moon", tone: "night" }
-            : { text: t("vacant"), icon: "home", tone: "calm" };
-    return { line, notes: [], ticking: false };
-}
-/** En sommeil : jusqu'à quand, lampes allumées à la main, prochaine extinction, dormeur présumé. */
-function sleepState(ctx, manual, scheduled) {
-    const { hass, room, a, t, occupied, presumed, clock, countdown } = ctx;
-    const sleepingUntil = parseDate(a.sleeping_until);
-    const line = {
-        text: sleepingUntil ? t("sleeping", { h: clock(sleepingUntil) }) : t("sleeping_plain"),
-        icon: "sleep",
-        tone: "night",
-        action: room.sleeping ? { kind: "wake", label: t("wake") } : undefined,
-    };
-    const notes = [];
-    let ticking = false;
-    // Une lampe allumée à la main garde la durée réglée, puis s'éteint.
-    const timed = manual.filter((g) => !g.morning && !g.untilVacant);
-    const until = earliest(timed.map((g) => g.until));
-    if (until)
-        notes.push(t("manual", { what: groupWords(timed, t), h: clock(until) }));
-    if (!occupied && scheduled.length) {
-        notes.push(scheduled[0].text(countdown(scheduled[0].at)));
-        ticking = true;
-    }
-    const hasFansOrClimate = !!(a.fans?.length || a.climates?.length);
-    if (presumed && !occupied && hasFansOrClimate)
-        notes.push(t("note_presumed"));
-    else if (a.sleep_source === "lights_off" && a.bedtime_gesture === "until_vacant") {
-        notes.push(t("note_sleep_until_vacant"));
-    }
-    else if (a.sleep_source === "entity" && a.sleep_entity) {
-        notes.push(t("note_sleep_entity", { name: friendly(hass, a.sleep_entity) }));
-    }
-    return { line, notes, ticking };
-}
-/**
- * Contrôle manuel : les groupes à durée réglée d'abord, avec leur échéance la
- * plus proche, puis ceux qui tiennent jusqu'au matin (ou au réveil).
- */
-function manualLine(ctx, manual) {
-    const { room, t, wake, clock } = ctx;
-    const timed = manual.filter((g) => !g.morning && !g.untilVacant);
-    const morning = manual.filter((g) => g.morning);
-    const until = earliest((timed.length ? timed : morning).map((g) => g.until));
-    const h = until ? clock(until) : "…";
-    let text;
-    if (!timed.length && !morning.length) {
-        text = t("manual_until_vacant");
-    }
-    else if (!timed.length) {
-        text = t(wake ? "manual_wake" : "manual_morning", { what: groupWords(morning, t), h });
-    }
-    else if (morning.length) {
-        text = t(wake ? "manual_mixed_wake" : "manual_mixed", {
-            what: groupWords(timed, t),
-            h,
-            rest: groupWords(morning, t).toLowerCase(),
-        });
-    }
-    else {
-        text = t("manual", { what: groupWords(timed, t), h });
-    }
-    return {
-        text,
-        icon: "hand",
-        tone: "manual",
-        action: room.resume ? { kind: "resume", label: t("resume") } : undefined,
-    };
-}
-/** Notes secondaires, par ordre d'importance, après celles de la phrase principale. */
-function secondaryNotes(ctx, groups, line) {
-    const { hass, room, a, t, night, sleeping, occupied, clock } = ctx;
-    const has = (kind) => groups.some((g) => g.kind === kind);
-    const paused = (kind) => groups.some((g) => g.kind === kind && g.auto === "paused");
-    const notes = [];
-    if (room.forced_night && isOn(hass, room.forced_night)) {
-        const until = parseDate(hass.states[room.forced_night]?.attributes.until);
-        notes.push(t("note_forced_night", { h: until ? clock(until) : "…" }));
-    }
-    // La phrase « tout est en pause » le dit déjà
-    if (line.action?.kind !== "enable") {
-        for (const g of groups)
-            if (g.auto === "paused")
-                notes.push(t(PAUSED_NOTE[g.kind]));
-    }
-    const applied = has("climate") && !occupied ? a.climate_vacant_applied : null;
-    if (applied === "off")
-        notes.push(t("note_climate_off"));
-    else if (applied === "eco")
-        notes.push(t("note_climate_eco"));
-    else if (applied === "setback")
-        notes.push(t("note_climate_setback"));
-    if (has("lights") && a.daylight_locked)
-        notes.push(t(a.illuminance_sensor ? "note_daylight" : "note_sun_up"));
-    if (has("lights") && a.lights_held && !paused("lights")) {
-        // Répit du réveil : jusqu'à une heure précise depuis Lumina 0.10.2
-        const held = parseDate(a.wake_hold_until);
-        notes.push(held ? t("note_lights_held_until", { h: clock(held) }) : t("note_lights_held"));
-    }
-    if (has("lights") && night && !sleeping && !paused("lights") && num(hass, room.night_brightness) === 0) {
-        notes.push(t("note_no_night_light"));
-    }
-    return notes;
-}
-/**
- * Un panneau par groupe, sauf pour un groupe que Lumina ne gère plus
- * (automatisme en pause) ou masqué dans la configuration de la carte.
- */
-function buildPanes(ctx, groups, config, pending) {
-    const { t, wake, clock } = ctx;
-    const builders = { lights: lightsPane, fans: fansPane, climate: climatePane };
-    return groups
-        .filter((g) => g.auto !== "paused" && !config.hide_panes?.includes(g.kind))
-        .map((g) => {
-        const manualHint = g.untilVacant
-            ? t("hint_manual_until_vacant")
-            : g.morning
-                ? t(wake ? "hint_manual_wake" : "hint_manual_morning")
-                : t("hint_manual", { h: g.until ? clock(g.until) : "…" });
-        return builders[g.kind](ctx, g, manualHint, pending[g.kind]);
-    });
-}
-/** Date la plus proche, undefined si aucune. */
-function earliest(dates) {
-    return dates.filter((d) => d !== null).sort((x, y) => x.getTime() - y.getTime())[0];
-}
-/** « Lumière et ventilateur » : les groupes nommés dans une phrase. */
-function groupWords(groups, t) {
-    return joinWords(groups.map((g) => g.word), t("w_and"));
-}
-/**
- * Détecteurs de présence muets (piles, connexion) : depuis quand, et ce que
- * Lumina en fait. Tous muets, il garde la pièce occupée ou, depuis Lumina
- * 0.12, n'éteint plus rien.
- */
-function deadSensorsNote(ctx) {
-    const { hass, a, occupied, t, language, now } = ctx;
-    const sensors = a.presence_sensors ?? [];
-    const dead = sensors.filter((e) => {
-        const state = hass.states[e];
-        return !state || state.state === "unavailable" || state.state === "unknown";
-    });
-    if (!dead.length)
-        return null;
-    const first = earliest(dead.map((e) => parseDate(hass.states[e]?.last_changed)));
-    const since = first ? formatSince(first, now, language, t) : "";
-    if (dead.length < sensors.length) {
-        return t("note_sensor_dead", {
-            name: joinWords(dead.map((e) => friendly(hass, e)), t("w_and")),
-            since,
-        });
-    }
-    const plural = sensors.length > 1;
-    if (occupied)
-        return t(plural ? "note_sensors_unavailable" : "note_sensor_unavailable", { since });
-    if (a.presence_unknown === true)
-        return t(plural ? "note_sensors_blind" : "note_sensor_blind", { since });
-    return t(plural ? "note_sensors_dead" : "note_sensor_dead_plain", { since });
-}
-/** « depuis 14:05 » le jour même, « depuis le 15/10 » avant. */
-function formatSince(date, now, language, t) {
-    if (date.toDateString() === now.toDateString())
-        return t("since_time", { h: formatClock(date, language) });
-    return t("since_day", { d: date.toLocaleDateString(language, { day: "2-digit", month: "2-digit" }) });
-}
-/** « lumière, ventilateur et clim », avec une majuscule initiale. */
-function joinWords(words, and) {
-    const text = words.length > 1 ? `${words.slice(0, -1).join(", ")} ${and} ${words[words.length - 1]}` : (words[0] ?? "");
-    return text.charAt(0).toUpperCase() + text.slice(1);
-}
-/** L'échéance tombe-t-elle à l'heure de fin de nuit ? (contrôle manuel « jusqu'au matin ») */
-function isNightEnd(hass, nightEnd, until) {
-    const [h, m] = (nightEnd ? (hass.states[nightEnd]?.state ?? "") : "").split(":").map(Number);
-    return Number.isFinite(h) && Number.isFinite(m) && until.getHours() === h && until.getMinutes() === m;
-}
-function isClimateOn(state) {
-    return !!state && !CLIMATE_OFF.has(state.state);
-}
-function autoState(hass, autoEntity, overrideUntil) {
-    if (autoEntity && hass.states[autoEntity]?.state === "off")
-        return "paused";
-    if (overrideUntil)
-        return "manual";
-    return "auto";
-}
-function lightLevel(state) {
-    if (!state || state.state !== "on")
-        return null;
-    const brightness = state.attributes.brightness;
-    return typeof brightness === "number" ? Math.round((brightness / 255) * 100) : null;
-}
-function lightDimmable(state) {
-    if (!state || !state.entity_id.startsWith("light."))
-        return false;
-    const modes = state.attributes.supported_color_modes ?? [];
-    return modes.some((m) => m !== "onoff");
-}
-function lightsPane(ctx, group, manualHint, pending) {
-    const { hass, room, t, language } = ctx;
-    const { ids, auto } = group;
-    const states = ids.map((id) => hass.states[id]);
-    const onStates = states.filter((s) => s?.state === "on");
-    const levels = onStates.map(lightLevel).filter((v) => v !== null);
-    const dimmable = states.some(lightDimmable);
-    let level = dimmable ? Math.round(average(levels) ?? 0) : null;
-    let on = onStates.length > 0;
-    if (pending !== undefined) {
-        level = dimmable ? pending : level;
-        on = pending > 0;
-    }
-    let value = on ? (level !== null ? `${level} %` : t("on")) : t("off");
-    if (ids.length > 1 && on && pending === undefined)
-        value += ` · ${t("of_total", { n: onStates.length, total: ids.length })}`;
-    // Teinte moyenne des lampes allumées en blanc, à la centaine de kelvins
-    const kelvins = onStates
-        .filter((s) => s?.attributes.color_mode === "color_temp" && typeof s.attributes.color_temp_kelvin === "number")
-        .map((s) => s.attributes.color_temp_kelvin);
-    const kelvin = average(kelvins);
-    const detail = kelvin !== null ? `${formatNumber(Math.round(kelvin / 100) * 100, language)} K` : undefined;
-    return {
-        kind: "lights",
-        title: t("lights"),
-        entities: ids,
-        on,
-        level,
-        step: 1,
-        value,
-        detail,
-        hint: lightsHint(ctx, auto, manualHint, on),
-        auto,
-        autoEntity: room.auto_lights,
-    };
-}
-/** Aide du panneau Lumière : ce que Lumina fera ensuite. */
-function lightsHint(ctx, auto, manualHint, on) {
-    const { hass, room, a, t, language, sleeping } = ctx;
-    const night = ctx.nightRules;
-    if (auto === "paused")
-        return t("hint_paused");
-    if (auto === "manual")
-        return manualHint;
-    if (on) {
-        const delay = a.lights_off_delay ??
-            num(hass, night ? (room.night_light_off_delay ?? room.light_off_delay) : room.light_off_delay);
-        return delay !== null ? t("hint_lights_off_after", { d: formatDelay(delay, t) }) : t("hint_auto_on");
-    }
-    if (a.lights_held) {
-        const held = parseDate(a.wake_hold_until);
-        return held ? t("hint_lights_held_until", { h: formatClock(held, language) }) : t("hint_lights_held");
-    }
-    if (sleeping) {
-        const nightLight = num(hass, room.sleep_brightness);
-        return nightLight
-            ? t("hint_sleep_night_light", { v: formatNumber(nightLight, language) })
-            : t("hint_no_sleep_light");
-    }
-    if (a.daylight_locked)
-        return t(a.illuminance_sensor ? "hint_daylight" : "hint_sun_up");
-    if (night && num(hass, room.night_brightness) === 0)
-        return t("hint_no_night");
-    // Sans capteur de luminosité, Lumina 0.14 suit le soleil.
-    if (!a.illuminance_sensor) {
-        return hass.states["sun.sun"]?.state === "above_horizon"
-            ? sunsetHint(num(hass, room.sunset_advance), t)
-            : t("hint_lights_auto");
-    }
-    const threshold = num(hass, room.lux_threshold);
-    return threshold !== null ? t("hint_lights_below", { v: formatNumber(threshold, language) }) : t("hint_lights_auto");
-}
-/** Sans capteur de luminosité, en journée : allumage avant le coucher du soleil (Lumina 0.15). */
-function sunsetHint(advance, t) {
-    return advance ? t("hint_lights_before_sunset", { d: formatDelay(advance * 60, t) }) : t("hint_lights_after_sunset");
-}
-function fansPane(ctx, group, manualHint, pending) {
-    const { hass, room, t } = ctx;
-    const { ids, auto } = group;
-    const states = ids.map((id) => hass.states[id]);
-    const onStates = states.filter((s) => s?.state === "on");
-    const speeds = onStates
-        .map((s) => (typeof s?.attributes.percentage === "number" ? s.attributes.percentage : null))
-        .filter((v) => v !== null);
-    const adjustable = states.some((s) => s?.entity_id.startsWith("fan.") && "percentage" in (s.attributes ?? {}));
-    let level = adjustable ? Math.round(average(speeds) ?? 0) : null;
-    let on = onStates.length > 0;
-    if (pending !== undefined) {
-        level = adjustable ? pending : level;
-        on = pending > 0;
-    }
-    const value = on ? (level !== null && level > 0 ? `${level} %` : t("fan_on")) : t("fan_off");
-    // Un tour toutes les 2,4 s à basse vitesse, 0,45 s à pleine vitesse
-    const spin = on ? 2.4 - ((level ?? 60) / 100) * 1.95 : undefined;
-    const step = Math.max(1, Number(states.find((s) => s?.attributes.percentage_step)?.attributes.percentage_step ?? 1));
-    return {
-        kind: "fans",
-        title: t("fans"),
-        entities: ids,
-        on,
-        level,
-        step,
-        value,
-        hint: fansHint(ctx, auto, manualHint, on),
-        auto,
-        autoEntity: room.auto_fans,
-        spin,
-    };
-}
-/** Aide du panneau Ventilateur : quand il démarre ou s'arrête. */
-function fansHint(ctx, auto, manualHint, on) {
-    const { hass, room, a, t, language, presumed } = ctx;
-    const night = ctx.nightRules;
-    if (auto === "paused")
-        return t("hint_paused_fans");
-    if (auto === "manual")
-        return manualHint;
-    if (a.climate_running && a.fans_with_climate === "mix") {
-        const speed = num(hass, room.fan_mix_speed);
-        return speed !== null ? t("hint_fans_mix", { v: formatNumber(speed, language) }) : t("hint_fans_mix_plain");
-    }
-    if (a.climate_running && a.fans_with_climate === "off")
-        return t("hint_fans_climate_off");
-    const threshold = num(hass, night ? (room.night_temperature_threshold ?? room.temperature_threshold) : room.temperature_threshold);
-    const measured = !!a.temperature_sensor && threshold !== null;
-    if (on) {
-        // Lumina arrête les ventilateurs 1 °C sous le seuil (hystérésis)
-        if (measured) {
-            return t(a.humidity_sensor ? "hint_fans_stop_below_apparent" : "hint_fans_stop_below", {
-                v: formatNumber(threshold - 1, language, 1),
-            });
-        }
-        if (presumed)
-            return t("hint_fans_until_wake");
-        const delay = num(hass, night ? (room.night_fan_off_delay ?? room.fan_off_delay) : room.fan_off_delay);
-        return delay !== null ? t("hint_fans_off_after", { d: formatDelay(delay, t) }) : t("hint_auto_on");
-    }
-    if (measured) {
-        return t(a.humidity_sensor ? "hint_fans_at_apparent" : "hint_fans_at", { v: formatNumber(threshold, language, 1) });
-    }
-    return t("hint_fans_presence");
-}
-function climatePane(ctx, group, manualHint, pending) {
-    const { hass, room, a, t, language, presumed } = ctx;
-    const night = ctx.nightRules;
-    const { ids, auto } = group;
-    const states = ids.map((id) => hass.states[id]).filter((s) => !!s);
-    const active = states.filter(isClimateOn);
-    const main = active[0] ?? states[0];
-    const on = active.length > 0;
-    const mode = on ? main.state : "off";
-    let value = t("off");
-    if (on) {
-        value = main.attributes.preset_mode === "eco" ? t("preset_eco") : t(HVAC_MODES[mode] ?? "on");
-        if (ids.length > 1)
-            value += ` · ${t("of_total", { n: active.length, total: ids.length })}`;
-    }
-    // Consigne réglable seulement quand la clim tourne et en publie une
-    let setpoint;
-    const target = main?.attributes.temperature;
-    if (on && typeof target === "number") {
-        setpoint = {
-            value: pending ?? target,
-            min: Number(main.attributes.min_temp ?? 7),
-            max: Number(main.attributes.max_temp ?? 35),
-            step: Number(main.attributes.target_temp_step ?? 0.5),
-        };
-    }
-    let hint;
-    const action = a.climate_vacant_action;
-    const delay = num(hass, room.climate_vacant_delay);
-    // Lumina 0.16 : consigne de soirée, 0 = jamais allumée
-    const evening = num(hass, room.evening_climate_temperature);
-    if (auto === "paused")
-        hint = t("hint_paused");
-    else if (auto === "manual")
-        hint = manualHint;
-    else if (a.climate_vacant_applied)
-        hint = t("hint_climate_restore");
-    else if (!on) {
-        hint = evening
-            ? t("hint_climate_evening_on", { v: formatNumber(evening, language, 1) })
-            : t("hint_climate_never_on");
-    }
-    // Lumina ne touche pas une clim en simple ventilation (depuis 0.9.0)
-    else if (mode === "fan_only")
-        hint = t("hint_climate_fan_only");
-    // Pièce présumée occupée : aucune action en ton absence pendant le sommeil
-    else if (presumed)
-        hint = t("hint_climate_untouched_sleep");
-    else if (!action || action === "none")
-        hint = t(night ? "hint_climate_untouched_night" : "hint_climate_untouched");
-    else if (delay === null)
-        hint = t("hint_auto_on");
-    else
-        hint = t(CLIMATE_VACANT_AFTER[action] ?? "hint_climate_setback_after", { d: formatDelay(delay, t) });
-    return {
-        kind: "climate",
-        title: t("climate"),
-        entities: ids,
-        on,
-        level: null,
-        step: 1,
-        value,
-        hint,
-        auto,
-        autoEntity: room.auto_climate,
-        mode,
-        setpoint,
-    };
-}
-function ambient(ctx) {
-    const { hass, room, a, t, language } = ctx;
-    const items = [];
-    const measured = num(hass, a.temperature_sensor);
-    const apparent = num(hass, room.apparent_temperature);
-    if (apparent !== null && room.apparent_temperature) {
-        items.push({
-            icon: "thermometer",
-            entity: room.apparent_temperature,
-            value: `${formatNumber(apparent, language, 1)} °C`,
-            detail: t("apparent"),
-            title: measured !== null ? t("measured", { v: formatNumber(measured, language, 1) }) : undefined,
-        });
-    }
-    else if (measured !== null && a.temperature_sensor) {
-        items.push({
-            icon: "thermometer",
-            entity: a.temperature_sensor,
-            value: `${formatNumber(measured, language, 1)} °C`,
-        });
-    }
-    const humidity = num(hass, a.humidity_sensor);
-    if (humidity !== null && a.humidity_sensor) {
-        items.push({ icon: "water", entity: a.humidity_sensor, value: `${formatNumber(humidity, language)} %` });
-    }
-    const lux = num(hass, a.illuminance_sensor);
-    if (lux !== null && a.illuminance_sensor) {
-        items.push({ icon: "brightness", entity: a.illuminance_sensor, value: `${formatNumber(lux, language)} lx` });
-    }
-    return items;
-}
-// --- Réglages ------------------------------------------------------------------
-/** Bornes et pas d'un réglage numérique, avec les valeurs par défaut de Home Assistant. */
-function numberRange(state) {
-    const a = state.attributes;
-    return { min: Number(a.min ?? 0), max: Number(a.max ?? 100), step: Number(a.step ?? 1) };
-}
-const ALL_ANY = { all: "o_all", any: "o_any" };
-const CLIMATE_ACTIONS = {
-    off: "o_climate_off",
-    eco: "o_climate_eco",
-    setback: "o_climate_setback",
-    none: "o_climate_none",
-};
-const FANS_WITH_CLIMATE = { normal: "o_fans_normal", mix: "o_fans_mix", off: "o_fans_off" };
-const BEDTIME = {
-    override: "o_bedtime_override",
-    until_vacant: "o_bedtime_until_vacant",
-    until_wake: "o_bedtime_until_wake",
-};
-const BEDTIME_HELP = {
-    override: "h_bedtime_override",
-    until_vacant: "h_bedtime_until_vacant",
-    until_wake: "h_bedtime_until_wake",
-};
-const TABS = [
-    {
-        id: "lights",
-        label: "tab_lights",
-        icon: "lightbulb",
-        rows: [
-            ["auto_lights", "switch", "s_auto"],
-            ["lux_threshold", "number", "s_lux_threshold"],
-            ["day_brightness", "number", "s_day_brightness"],
-            // Lumina 0.13
-            ["evening_brightness", "number", "s_evening_brightness"],
-            ["night_brightness", "number", "s_night_brightness", "h_night_brightness"],
-            ["day_color_temp", "number", "s_day_color_temp", "h_color_temp"],
-            ["evening_color_temp", "number", "s_evening_color_temp", "h_color_temp"],
-            ["night_color_temp", "number", "s_night_color_temp", "h_color_temp"],
-            ["light_off_delay", "number", "s_light_off_delay"],
-            ["night_light_off_delay", "number", "s_night_light_off_delay"],
-            ["light_warning_duration", "number", "s_light_warning_duration", "h_light_warning_duration"],
-            ["daylight_off_lux", "number", "s_daylight_off_lux", "h_daylight_off_lux"],
-            // Lumina 0.15, pièce sans capteur de luminosité
-            ["sunset_advance", "number", "s_sunset_advance", "h_sun_margin"],
-            ["sunrise_delay", "number", "s_sunrise_delay", "h_sun_margin"],
-            ["lights_mode", "select", "s_lights_mode", undefined, ALL_ANY],
-        ],
-    },
-    {
-        id: "fans",
-        label: "tab_fans",
-        icon: "fan",
-        rows: [
-            ["auto_fans", "switch", "s_auto"],
-            ["temperature_threshold", "number", "s_temperature_threshold"],
-            ["night_temperature_threshold", "number", "s_night_temperature_threshold"],
-            ["fan_min_speed", "number", "s_fan_min_speed", "h_fan_min_speed"],
-            ["fan_speed_range", "number", "s_fan_speed_range", "h_fan_speed_range"],
-            ["fan_off_delay", "number", "s_fan_off_delay"],
-            ["night_fan_off_delay", "number", "s_night_fan_off_delay"],
-            ["fans_mode", "select", "s_fans_mode", undefined, ALL_ANY],
-        ],
-    },
-    {
-        id: "climate",
-        label: "tab_climate",
-        icon: "climate",
-        rows: [
-            ["auto_climate", "switch", "s_auto"],
-            ["climate_vacant_day", "select", "s_climate_vacant_day", "h_climate_vacant", CLIMATE_ACTIONS],
-            ["climate_vacant_night", "select", "s_climate_vacant_night", "h_climate_vacant_night", CLIMATE_ACTIONS],
-            ["climate_vacant_delay", "number", "s_climate_vacant_delay", "h_climate_vacant_delay"],
-            // Lumina 0.16
-            ["evening_climate_temperature", "number", "s_evening_climate_temperature", "h_evening_climate_temperature"],
-            ["fans_with_climate", "select", "s_fans_with_climate", undefined, FANS_WITH_CLIMATE],
-            ["fan_mix_speed", "number", "s_fan_mix_speed"],
-        ],
-    },
-    {
-        id: "night",
-        label: "tab_night",
-        icon: "moon",
-        rows: [
-            ["forced_night", "switch", "s_forced_night", "h_forced_night"],
-            ["sleeping", "switch", "s_sleeping", "h_sleeping"],
-            // Lumina 0.13
-            ["evening_start", "time", "s_evening_start", "h_evening_window"],
-            ["night_start", "time", "s_night_start", "h_night_window"],
-            ["night_end", "time", "s_night_end"],
-            // Lumina 0.11, avec Workday ou un calendrier de vacances
-            ["night_end_day_off", "time", "s_night_end_day_off", "h_night_end_day_off"],
-            ["night_end_holidays", "time", "s_night_end_holidays", "h_night_end_holidays"],
-            ["bedtime_gesture", "select", "s_bedtime_gesture", undefined, BEDTIME, BEDTIME_HELP],
-            ["sleep_brightness", "number", "s_sleep_brightness", "h_sleep_brightness"],
-            // Lumina avant 0.10
-            ["night_override_until_morning", "switch", "s_night_override_until_morning", "h_night_override_until_morning"],
-        ],
-    },
-    {
-        id: "presence",
-        label: "tab_presence",
-        icon: "presence",
-        rows: [
-            ["vacancy_confirmation", "number", "s_vacancy_confirmation", "h_vacancy_confirmation"],
-            ["override_duration", "number", "s_override_duration", "h_override_duration"],
-        ],
-    },
-];
-/** Onglets de réglages, limités aux entités qui existent pour la pièce. */
-function settingTabs(room, t) {
-    return TABS.map((tab) => ({
-        id: tab.id,
-        label: t(tab.label),
-        icon: tab.icon,
-        rows: tab.rows
-            .filter(([key]) => room[key])
-            .map(([key, kind, label, help, options, optionHelp]) => ({
-            key,
-            entity: room[key],
-            kind,
-            label: t(rowLabel(room, key, label)),
-            help: help ? t(help) : undefined,
-            options: options && translateValues(options, t),
-            optionHelp: optionHelp && translateValues(optionHelp, t),
-        })),
-    })).filter((tab) => tab.rows.length > 0);
-}
-/** Avec des fins de nuit de repos ou de vacances, la fin de nuit seule vaut pour la semaine. */
-function rowLabel(room, key, label) {
-    return key === "night_end" && (room.night_end_day_off || room.night_end_holidays) ? "s_night_end_workday" : label;
-}
-function translateValues(keys, t) {
-    return Object.fromEntries(Object.entries(keys).map(([option, key]) => [option, t(key)]));
-}
-/** Durée lisible : « 45 s », « 2 min 30 s », « 15 min », « 1 h 30 ». */
-function formatDelay(seconds, t) {
-    const total = Math.round(seconds);
-    if (total < 60)
-        return t("d_s", { n: total });
-    if (total < 3600) {
-        const m = Math.floor(total / 60);
-        const sec = total % 60;
-        return sec ? `${t("d_min", { n: m })} ${t("d_s", { n: sec })}` : t("d_min", { n: m });
-    }
-    const minutes = Math.round(total / 60);
-    const h = Math.floor(minutes / 60);
-    const m = minutes % 60;
-    return m ? `${t("d_h", { n: h })} ${String(m).padStart(2, "0")}` : t("d_h", { n: h });
-}
-/** Réglage en secondes ou en minutes, en durée lisible (900 s → « 15 min ») ; null pour les autres unités. */
-function formatDuration(value, unit, t) {
-    const seconds = unit === "s" ? value : unit === "min" ? value * 60 : null;
-    return seconds === null ? null : formatDelay(seconds, t);
+/** Échappe un texte pour l'insérer dans du HTML, en contenu comme en attribut. */
+function esc(value) {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
 }
 
 // --- styles.ts ---
@@ -2101,44 +1165,1008 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
 .card { container: lumina / inline-size; }
 `;
 
-// --- dom.ts ---
-// Outils communs à la carte et à son éditeur.
+// --- hass.ts ---
+// Home Assistant vu par la carte : types minimaux et lecture des états.
+function languageOf(hass) {
+    return hass.locale?.language ?? hass.language ?? "fr";
+}
+function parseDate(value) {
+    if (typeof value !== "string" && !(value instanceof Date))
+        return null;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date;
+}
+function num(hass, entityId) {
+    if (!entityId)
+        return null;
+    const state = hass.states[entityId];
+    if (!state || state.state === "unavailable" || state.state === "unknown")
+        return null;
+    const value = Number(state.state);
+    return Number.isFinite(value) ? value : null;
+}
+function isOn(hass, entityId) {
+    return !!entityId && hass.states[entityId]?.state === "on";
+}
+function friendly(hass, entityId) {
+    return hass.states[entityId]?.attributes.friendly_name ?? entityId;
+}
+/** États d'une clim qui ne la comptent pas comme allumée. */
+const CLIMATE_OFF = new Set(["off", "unavailable", "unknown"]);
+function isClimateOn(state) {
+    return !!state && !CLIMATE_OFF.has(state.state);
+}
+/** Bornes et pas d'un réglage numérique, avec les valeurs par défaut de Home Assistant. */
+function numberRange(state) {
+    const a = state.attributes;
+    return { min: Number(a.min ?? 0), max: Number(a.max ?? 100), step: Number(a.step ?? 1) };
+}
+
+// --- config.ts ---
+// Configuration de la carte : options acceptées et vérification du YAML.
+const CONTROLS = ["full", "compact", "status"];
+/** Affichage retenu : `controls` l'emporte sur l'ancienne option `compact`. */
+function controlsOf(config) {
+    return config.controls ?? (config.compact ? "compact" : "full");
+}
+const PANE_KINDS = ["lights", "fans", "climate"];
 /**
- * Classe de base des éléments : HTMLElement dans le navigateur, une classe
- * vide ailleurs (le modèle est testé sous Node, sans DOM).
+ * Vérifie la configuration écrite en YAML : une erreur claire vaut mieux
+ * qu'une carte vide. Home Assistant affiche le message dans une carte d'erreur.
  */
-const BaseElement = globalThis.HTMLElement ?? class {
+function validateConfig(config) {
+    if (!config || typeof config !== "object" || Array.isArray(config))
+        throw new Error("Configuration invalide");
+    const c = config;
+    for (const key of ["device", "entity", "name"]) {
+        if (c[key] !== undefined && typeof c[key] !== "string")
+            throw new Error(`${key} doit être un texte`);
+    }
+    for (const key of ["hide_name", "hide_ambient", "hide_settings", "compact"]) {
+        if (c[key] !== undefined && typeof c[key] !== "boolean")
+            throw new Error(`${key} doit valoir true ou false`);
+    }
+    if (c.controls !== undefined && !CONTROLS.includes(c.controls)) {
+        throw new Error(`controls doit valoir ${CONTROLS.join(", ")}`);
+    }
+    const panes = c.hide_panes;
+    if (panes !== undefined && !(Array.isArray(panes) && panes.every((kind) => PANE_KINDS.includes(kind)))) {
+        throw new Error(`hide_panes doit être une liste parmi ${PANE_KINDS.join(", ")}`);
+    }
+    return { ...c };
+}
+
+// --- room.ts ---
+// Pièce Lumina : ses entités, retrouvées dans les registres, et les attributs
+// que publie son capteur d'état.
+/** Appareils Lumina présents (une pièce = un appareil). */
+function luminaDevices(hass) {
+    const ids = new Set();
+    for (const entry of Object.values(hass.entities ?? {})) {
+        if (entry.platform === "lumina" && entry.device_id)
+            ids.add(entry.device_id);
+    }
+    return [...ids];
+}
+/** Appareil de la pièce, depuis `device` ou à défaut depuis `entity`. */
+function deviceOf(hass, config) {
+    if (config.device)
+        return config.device;
+    if (config.entity)
+        return hass.entities?.[config.entity]?.device_id ?? undefined;
+    return undefined;
+}
+/** Pièces déjà résolues, par registre : Home Assistant remplace l'objet
+ * `hass.entities` à chaque changement du registre, pas à chaque changement d'état. */
+const roomCache = new WeakMap();
+/** Entités Lumina d'un appareil, indexées par clé de traduction. */
+function resolveRoom(hass, deviceId) {
+    if (!deviceId)
+        return {};
+    const registry = hass.entities ?? {};
+    let rooms = roomCache.get(registry);
+    if (!rooms)
+        roomCache.set(registry, (rooms = new Map()));
+    let room = rooms.get(deviceId);
+    if (room)
+        return room;
+    room = {};
+    for (const entry of Object.values(registry)) {
+        if (entry.platform === "lumina" && entry.device_id === deviceId && entry.translation_key) {
+            room[entry.translation_key] = entry.entity_id;
+        }
+    }
+    rooms.set(deviceId, room);
+    return room;
+}
+/** Entités de la pièce nommées par le capteur d'état : appareils, détecteurs, capteurs. */
+function roomStateEntities(a) {
+    const lists = [a.lights, a.fans, a.climates, a.presence_sensors, a.presence_hold_entities];
+    const singles = [a.illuminance_sensor, a.temperature_sensor, a.humidity_sensor, a.sleep_entity];
+    return [...lists.flatMap((ids) => ids ?? []), ...singles.filter((id) => !!id)];
+}
+function roomName(hass, config, room) {
+    if (config.name)
+        return config.name;
+    const deviceId = deviceOf(hass, config);
+    const device = deviceId ? hass.devices?.[deviceId] : undefined;
+    const areaId = device?.area_id ?? (room.room_state ? hass.entities?.[room.room_state]?.area_id : undefined);
+    if (areaId && hass.areas?.[areaId])
+        return hass.areas[areaId].name;
+    return device?.name_by_user || device?.name || "Lumina";
+}
+
+// --- format.ts ---
+// Mise en forme des nombres, des durées et des listes de mots.
+/** « 45 s », « 1:24 », « 1 h 05 » */
+function formatCountdown(ms) {
+    const total = Math.max(0, Math.ceil(ms / 1000));
+    if (total < 60)
+        return `${total} s`;
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const seconds = total % 60;
+    if (hours > 0)
+        return `${hours} h ${String(minutes).padStart(2, "0")}`;
+    return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+function formatClock(date, language) {
+    return date.toLocaleTimeString(language, { hour: "2-digit", minute: "2-digit" });
+}
+/** Nombre dans la langue de l'interface, avec au plus `digits` décimales (et au moins `minDigits`). */
+function formatNumber(value, language, digits = 0, minDigits = 0) {
+    return value.toLocaleString(language, { maximumFractionDigits: digits, minimumFractionDigits: minDigits });
+}
+function formatValue(value, step, language) {
+    const digits = step < 1 ? Math.min(2, String(step).split(".")[1]?.length ?? 1) : 0;
+    return formatNumber(value, language, digits, digits);
+}
+/** « depuis 14:05 » le jour même, « depuis le 15/10 » avant. */
+function formatSince(date, now, language, t) {
+    if (date.toDateString() === now.toDateString())
+        return t("since_time", { h: formatClock(date, language) });
+    return t("since_day", { d: date.toLocaleDateString(language, { day: "2-digit", month: "2-digit" }) });
+}
+/** « lumière, ventilateur et clim », avec une majuscule initiale. */
+function joinWords(words, and) {
+    const text = words.length > 1 ? `${words.slice(0, -1).join(", ")} ${and} ${words[words.length - 1]}` : (words[0] ?? "");
+    return text.charAt(0).toUpperCase() + text.slice(1);
+}
+/** Durée lisible : « 45 s », « 2 min 30 s », « 15 min », « 1 h 30 ». */
+function formatDelay(seconds, t) {
+    const total = Math.round(seconds);
+    if (total < 60)
+        return t("d_s", { n: total });
+    if (total < 3600) {
+        const m = Math.floor(total / 60);
+        const sec = total % 60;
+        return sec ? `${t("d_min", { n: m })} ${t("d_s", { n: sec })}` : t("d_min", { n: m });
+    }
+    const minutes = Math.round(total / 60);
+    const h = Math.floor(minutes / 60);
+    const m = minutes % 60;
+    return m ? `${t("d_h", { n: h })} ${String(m).padStart(2, "0")}` : t("d_h", { n: h });
+}
+/** Réglage en secondes ou en minutes, en durée lisible (900 s → « 15 min ») ; null pour les autres unités. */
+function formatDuration(value, unit, t) {
+    const seconds = unit === "s" ? value : unit === "min" ? value * 60 : null;
+    return seconds === null ? null : formatDelay(seconds, t);
+}
+
+// --- view-types.ts ---
+// Modèle d'affichage : ce que la carte montre d'une pièce, et ce que ses
+// parties se transmettent pour le calculer.
+
+// --- panes.ts ---
+// Panneaux de la carte (lumières, ventilateurs, clim) et mesures d'ambiance :
+// valeur affichée, commandes possibles et ce que Lumina fera ensuite.
+
+
+/** Hystérésis des ventilateurs avant que Lumina ne la publie, en °C. */
+const DEFAULT_HYSTERESIS = 1;
+/** Action sur la clim en pièce vide ; à défaut, la consigne relevée (ou abaissée). */
+const CLIMATE_VACANT_AFTER = {
+    off: "hint_climate_off_after",
+    eco: "hint_climate_eco_after",
 };
-/** Échappe un texte pour l'insérer dans du HTML, en contenu comme en attribut. */
-function esc(value) {
-    return String(value ?? "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+/** Mode de la clim affiché dans son panneau. */
+const HVAC_MODES = {
+    cool: "hvac_cool",
+    heat: "hvac_heat",
+    heat_cool: "hvac_auto",
+    auto: "hvac_auto",
+    dry: "hvac_dry",
+    fan_only: "hvac_fan_only",
+};
+/** Moyenne, null pour une liste vide. */
+function average(values) {
+    return values.length ? values.reduce((x, y) => x + y, 0) / values.length : null;
+}
+function lightLevel(state) {
+    if (!state || state.state !== "on")
+        return null;
+    const brightness = state.attributes.brightness;
+    return typeof brightness === "number" ? Math.round((brightness / 255) * 100) : null;
+}
+function lightDimmable(state) {
+    if (!state || !state.entity_id.startsWith("light."))
+        return false;
+    const modes = state.attributes.supported_color_modes ?? [];
+    return modes.some((m) => m !== "onoff");
+}
+function lightsPane(ctx, group, manualHint, pending) {
+    const { hass, room, t, language } = ctx;
+    const { ids, auto } = group;
+    const states = ids.map((id) => hass.states[id]);
+    const onStates = states.filter((s) => s?.state === "on");
+    const levels = onStates.map(lightLevel).filter((v) => v !== null);
+    const dimmable = states.some(lightDimmable);
+    let level = dimmable ? Math.round(average(levels) ?? 0) : null;
+    let on = onStates.length > 0;
+    if (pending !== undefined) {
+        level = dimmable ? pending : level;
+        on = pending > 0;
+    }
+    let value = on ? (level !== null ? `${level} %` : t("on")) : t("off");
+    if (ids.length > 1 && on && pending === undefined)
+        value += ` · ${t("of_total", { n: onStates.length, total: ids.length })}`;
+    // Teinte moyenne des lampes allumées en blanc, à la centaine de kelvins
+    const kelvins = onStates
+        .filter((s) => s?.attributes.color_mode === "color_temp" && typeof s.attributes.color_temp_kelvin === "number")
+        .map((s) => s.attributes.color_temp_kelvin);
+    const kelvin = average(kelvins);
+    const detail = kelvin !== null ? `${formatNumber(Math.round(kelvin / 100) * 100, language)} K` : undefined;
+    return {
+        kind: "lights",
+        title: t("lights"),
+        entities: ids,
+        on,
+        level,
+        step: 1,
+        value,
+        detail,
+        hint: lightsHint(ctx, auto, manualHint, on),
+        auto,
+        autoEntity: room.auto_lights,
+    };
+}
+/** Aide du panneau Lumière : ce que Lumina fera ensuite. */
+function lightsHint(ctx, auto, manualHint, on) {
+    const { hass, room, a, t, language, sleeping } = ctx;
+    const night = ctx.nightRules;
+    if (auto === "paused")
+        return t("hint_paused");
+    if (auto === "manual")
+        return manualHint;
+    if (on) {
+        const delay = a.lights_off_delay ??
+            num(hass, night ? (room.night_light_off_delay ?? room.light_off_delay) : room.light_off_delay);
+        return delay !== null ? t("hint_lights_off_after", { d: formatDelay(delay, t) }) : t("hint_auto_on");
+    }
+    if (a.lights_held) {
+        const held = parseDate(a.wake_hold_until);
+        return held ? t("hint_lights_held_until", { h: formatClock(held, language) }) : t("hint_lights_held");
+    }
+    if (sleeping) {
+        const nightLight = num(hass, room.sleep_brightness);
+        return nightLight
+            ? t("hint_sleep_night_light", { v: formatNumber(nightLight, language) })
+            : t("hint_no_sleep_light");
+    }
+    if (a.daylight_locked)
+        return t(a.illuminance_sensor ? "hint_daylight" : "hint_sun_up");
+    if (night && num(hass, room.night_brightness) === 0)
+        return t("hint_no_night");
+    // Sans capteur de luminosité, Lumina 0.14 suit le soleil.
+    if (!a.illuminance_sensor) {
+        return hass.states["sun.sun"]?.state === "above_horizon"
+            ? sunsetHint(num(hass, room.sunset_advance), t)
+            : t("hint_lights_auto");
+    }
+    const threshold = num(hass, room.lux_threshold);
+    return threshold !== null ? t("hint_lights_below", { v: formatNumber(threshold, language) }) : t("hint_lights_auto");
+}
+/** Sans capteur de luminosité, en journée : allumage avant le coucher du soleil (Lumina 0.15). */
+function sunsetHint(advance, t) {
+    return advance ? t("hint_lights_before_sunset", { d: formatDelay(advance * 60, t) }) : t("hint_lights_after_sunset");
+}
+function fansPane(ctx, group, manualHint, pending) {
+    const { hass, room, t } = ctx;
+    const { ids, auto } = group;
+    const states = ids.map((id) => hass.states[id]);
+    const onStates = states.filter((s) => s?.state === "on");
+    const speeds = onStates
+        .map((s) => (typeof s?.attributes.percentage === "number" ? s.attributes.percentage : null))
+        .filter((v) => v !== null);
+    const adjustable = states.some((s) => s?.entity_id.startsWith("fan.") && "percentage" in (s.attributes ?? {}));
+    let level = adjustable ? Math.round(average(speeds) ?? 0) : null;
+    let on = onStates.length > 0;
+    if (pending !== undefined) {
+        level = adjustable ? pending : level;
+        on = pending > 0;
+    }
+    const value = on ? (level !== null && level > 0 ? `${level} %` : t("fan_on")) : t("fan_off");
+    // Un tour toutes les 2,4 s à basse vitesse, 0,45 s à pleine vitesse
+    const spin = on ? 2.4 - ((level ?? 60) / 100) * 1.95 : undefined;
+    const step = Math.max(1, Number(states.find((s) => s?.attributes.percentage_step)?.attributes.percentage_step ?? 1));
+    return {
+        kind: "fans",
+        title: t("fans"),
+        entities: ids,
+        on,
+        level,
+        step,
+        value,
+        hint: fansHint(ctx, auto, manualHint, on),
+        auto,
+        autoEntity: room.auto_fans,
+        spin,
+    };
+}
+/** Aide du panneau Ventilateur : quand il démarre ou s'arrête. */
+function fansHint(ctx, auto, manualHint, on) {
+    const { hass, room, a, t, language, presumed } = ctx;
+    const night = ctx.nightRules;
+    if (auto === "paused")
+        return t("hint_paused_fans");
+    if (auto === "manual")
+        return manualHint;
+    if (a.climate_running && a.fans_with_climate === "mix") {
+        const speed = num(hass, room.fan_mix_speed);
+        return speed !== null ? t("hint_fans_mix", { v: formatNumber(speed, language) }) : t("hint_fans_mix_plain");
+    }
+    if (a.climate_running && a.fans_with_climate === "off")
+        return t("hint_fans_climate_off");
+    const threshold = num(hass, night ? (room.night_temperature_threshold ?? room.temperature_threshold) : room.temperature_threshold);
+    const measured = !!a.temperature_sensor && threshold !== null;
+    if (on) {
+        // Lumina arrête les ventilateurs un peu sous le seuil (hystérésis)
+        if (measured) {
+            return t(a.humidity_sensor ? "hint_fans_stop_below_apparent" : "hint_fans_stop_below", {
+                v: formatNumber(threshold - (a.temperature_hysteresis ?? DEFAULT_HYSTERESIS), language, 1),
+            });
+        }
+        if (presumed)
+            return t("hint_fans_until_wake");
+        const delay = num(hass, night ? (room.night_fan_off_delay ?? room.fan_off_delay) : room.fan_off_delay);
+        return delay !== null ? t("hint_fans_off_after", { d: formatDelay(delay, t) }) : t("hint_auto_on");
+    }
+    if (measured) {
+        return t(a.humidity_sensor ? "hint_fans_at_apparent" : "hint_fans_at", { v: formatNumber(threshold, language, 1) });
+    }
+    return t("hint_fans_presence");
+}
+function climatePane(ctx, group, manualHint, pending) {
+    const { hass, room, a, t, language, presumed } = ctx;
+    const night = ctx.nightRules;
+    const { ids, auto } = group;
+    const states = ids.map((id) => hass.states[id]).filter((s) => !!s);
+    const active = states.filter(isClimateOn);
+    const main = active[0] ?? states[0];
+    const on = active.length > 0;
+    const mode = on ? main.state : "off";
+    let value = t("off");
+    if (on) {
+        value = main.attributes.preset_mode === "eco" ? t("preset_eco") : t(HVAC_MODES[mode] ?? "on");
+        if (ids.length > 1)
+            value += ` · ${t("of_total", { n: active.length, total: ids.length })}`;
+    }
+    // Consigne réglable seulement quand la clim tourne et en publie une
+    let setpoint;
+    const target = main?.attributes.temperature;
+    if (on && typeof target === "number") {
+        setpoint = {
+            value: pending ?? target,
+            min: Number(main.attributes.min_temp ?? 7),
+            max: Number(main.attributes.max_temp ?? 35),
+            step: Number(main.attributes.target_temp_step ?? 0.5),
+        };
+    }
+    let hint;
+    const action = a.climate_vacant_action;
+    const delay = num(hass, room.climate_vacant_delay);
+    // Lumina 0.16 : consigne de soirée, 0 = jamais allumée
+    const evening = num(hass, room.evening_climate_temperature);
+    if (auto === "paused")
+        hint = t("hint_paused");
+    else if (auto === "manual")
+        hint = manualHint;
+    else if (a.climate_vacant_applied)
+        hint = t("hint_climate_restore");
+    else if (!on) {
+        hint = evening
+            ? t("hint_climate_evening_on", { v: formatNumber(evening, language, 1) })
+            : t("hint_climate_never_on");
+    }
+    // Lumina ne touche pas une clim en simple ventilation (depuis 0.9.0)
+    else if (mode === "fan_only")
+        hint = t("hint_climate_fan_only");
+    // Pièce présumée occupée : aucune action en ton absence pendant le sommeil
+    else if (presumed)
+        hint = t("hint_climate_untouched_sleep");
+    else if (!action || action === "none")
+        hint = t(night ? "hint_climate_untouched_night" : "hint_climate_untouched");
+    else if (delay === null)
+        hint = t("hint_auto_on");
+    else
+        hint = t(CLIMATE_VACANT_AFTER[action] ?? "hint_climate_setback_after", { d: formatDelay(delay, t) });
+    return {
+        kind: "climate",
+        title: t("climate"),
+        entities: ids,
+        on,
+        level: null,
+        step: 1,
+        value,
+        hint,
+        auto,
+        autoEntity: room.auto_climate,
+        mode,
+        setpoint,
+    };
+}
+function ambient(ctx) {
+    const { hass, room, a, t, language } = ctx;
+    const items = [];
+    const measured = num(hass, a.temperature_sensor);
+    const apparent = num(hass, room.apparent_temperature);
+    if (apparent !== null && room.apparent_temperature) {
+        items.push({
+            icon: "thermometer",
+            entity: room.apparent_temperature,
+            value: `${formatNumber(apparent, language, 1)} °C`,
+            detail: t("apparent"),
+            title: measured !== null ? t("measured", { v: formatNumber(measured, language, 1) }) : undefined,
+        });
+    }
+    else if (measured !== null && a.temperature_sensor) {
+        items.push({
+            icon: "thermometer",
+            entity: a.temperature_sensor,
+            value: `${formatNumber(measured, language, 1)} °C`,
+        });
+    }
+    const humidity = num(hass, a.humidity_sensor);
+    if (humidity !== null && a.humidity_sensor) {
+        items.push({ icon: "water", entity: a.humidity_sensor, value: `${formatNumber(humidity, language)} %` });
+    }
+    const lux = num(hass, a.illuminance_sensor);
+    if (lux !== null && a.illuminance_sensor) {
+        items.push({ icon: "brightness", entity: a.illuminance_sensor, value: `${formatNumber(lux, language)} lx` });
+    }
+    return items;
 }
 
-// --- card.ts ---
-// Élément <lumina-card> : rendu et interactions. La logique d'affichage
-// (quoi montrer, quand) vit dans model.ts ; ce fichier ne fait que dessiner
-// et transmettre les gestes à Home Assistant.
+// --- view.ts ---
+// Calcule ce qui est affiché d'une pièce à un instant donné, sans DOM : phrase
+// principale, notes et panneaux. Couvert par test/model.test.mjs.
 
 
 
 
-/** Pause après un appui sur − / + avant d'envoyer la valeur : les appuis rapides sont regroupés. */
-const SEND_DELAY_MS = 700;
-/** Temps laissé à Home Assistant pour renvoyer l'état d'un réglage envoyé. */
-const NUMBER_ECHO_MS = 1500;
-/** Durée d'affichage de la valeur choisie (curseur, consigne), le temps que l'état suive. */
-const PENDING_HOLD_MS = 2500;
-/** Durée du message qui permet d'annuler une mise en pause. */
-const UNDO_NOTICE_MS = 8000;
-/** Rafraîchissement des comptes à rebours. */
-const TICK_MS = 1000;
-function svg(name) {
-    return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
+
+/** Note d'un groupe dont l'automatisme est en pause. */
+const PAUSED_NOTE = {
+    lights: "note_lights_paused",
+    fans: "note_fans_paused",
+    climate: "note_climate_paused",
+};
+/** Échéance en pièce vide de l'action sur la clim ; à défaut, la consigne relevée (ou abaissée). */
+const CLIMATE_VACANT_IN = { off: "climate_off_in", eco: "climate_eco_in" };
+const HOLD_INACTIVE = new Set(["off", "idle", "standby", "paused", "unavailable", "unknown", "not_home", "closed"]);
+/**
+ * Calcule l'affichage d'une pièce. `now` est passé explicitement pour que les
+ * comptes à rebours soient testables.
+ */
+function buildView(hass, config, now, pending = {}) {
+    const language = languageOf(hass);
+    const t = translator(language);
+    const room = resolveRoom(hass, deviceOf(hass, config));
+    const name = roomName(hass, config, room);
+    const empty = {
+        name,
+        night: false,
+        evening: false,
+        forcedNight: false,
+        sleeping: false,
+        notes: [],
+        panes: [],
+        ambient: [],
+        ticking: false,
+        entities: room,
+    };
+    if (!room.room_state) {
+        return { ...empty, status: "missing", now: { text: t("missing"), icon: "alert", tone: "alert" } };
+    }
+    const roomState = hass.states[room.room_state];
+    if (!roomState || roomState.state === "unavailable" || roomState.state === "unknown") {
+        return { ...empty, status: "unavailable", now: { text: t("unavailable"), icon: "alert", tone: "alert" } };
+    }
+    const ctx = viewContext(hass, room, roomState, t, language, now);
+    const groups = groupStates(ctx);
+    const { line, notes, ticking } = nowState(ctx, groups, vacantSchedule(ctx));
+    // Un détecteur muet passe devant tout : la pièce ne peut plus être suivie correctement.
+    const sensorNote = deadSensorsNote(ctx);
+    return {
+        status: "ok",
+        name,
+        night: ctx.night,
+        evening: ctx.a.period === "evening",
+        forcedNight: isOn(hass, room.forced_night),
+        sleeping: ctx.sleeping,
+        now: line,
+        notes: [...(sensorNote ? [sensorNote] : []), ...notes, ...secondaryNotes(ctx, groups, line)],
+        panes: buildPanes(ctx, groups, config, pending),
+        ambient: config.hide_ambient ? [] : ambient(ctx),
+        ticking,
+        entities: room,
+    };
 }
+function viewContext(hass, room, roomState, t, language, now) {
+    const a = roomState.attributes;
+    const night = a.period === "night";
+    // En sommeil, Lumina applique les réglages de nuit, sieste comprise.
+    const sleeping = a.sleeping === true;
+    return {
+        hass,
+        room,
+        a,
+        t,
+        language,
+        now,
+        night,
+        nightRules: night || sleeping,
+        sleeping,
+        // « En sommeil » et « Contrôle manuel » ne disent pas si la pièce est occupée.
+        occupied: typeof a.occupied === "boolean" ? a.occupied : roomState.state !== "vacant",
+        presumed: sleeping && a.presumed_occupied === true,
+        wake: Array.isArray(a.overrides_until_wake),
+        clock: (date) => formatClock(date, language),
+        countdown: (date) => formatCountdown(date.getTime() - now.getTime()),
+    };
+}
+/** Groupes présents dans la pièce, avec leur automatisme et leur contrôle manuel. */
+function groupStates(ctx) {
+    const { hass, room, a, t, night, wake } = ctx;
+    // Contrôles manuels « jusqu'au réveil » (Lumina 0.10), « jusqu'au matin »
+    // publiés depuis 0.9.2, déduits de l'heure de fin de nuit avant.
+    const morningKinds = wake ? a.overrides_until_wake : a.overrides_until_morning;
+    const untilMorning = (kind, until) => Array.isArray(morningKinds)
+        ? morningKinds.includes(kind)
+        : night && isOn(hass, room.night_override_until_morning) && !!until && isNightEnd(hass, room.night_end, until);
+    const specs = [
+        {
+            kind: "lights",
+            ids: a.lights,
+            autoEntity: room.auto_lights,
+            overrideUntil: a.lights_override_until,
+            word: t("w_lights"),
+        },
+        {
+            kind: "fans",
+            ids: a.fans,
+            autoEntity: room.auto_fans,
+            overrideUntil: a.fans_override_until,
+            word: t("w_fans"),
+        },
+        {
+            kind: "climate",
+            ids: a.climates,
+            autoEntity: room.auto_climate,
+            overrideUntil: a.climate_override_until,
+            word: t("w_climate"),
+        },
+    ];
+    return specs
+        .filter((spec) => spec.ids?.length)
+        .map(({ kind, ids, autoEntity, overrideUntil, word }) => {
+        const auto = autoState(hass, autoEntity, overrideUntil);
+        const until = parseDate(overrideUntil);
+        const manual = auto === "manual";
+        return {
+            kind,
+            ids: ids ?? [],
+            auto,
+            until,
+            word,
+            morning: manual && untilMorning(kind, until),
+            untilVacant: manual && !!a.overrides_until_vacant?.includes(kind),
+        };
+    });
+}
+/** Échéances en pièce vide, de la plus proche à la plus lointaine : extinctions, puis action sur la clim. */
+function vacantSchedule(ctx) {
+    const { hass, a, t } = ctx;
+    const scheduled = [];
+    const lightsOffAt = parseDate(a.lights_off_at);
+    const fansOffAt = parseDate(a.fans_off_at);
+    const climateAt = parseDate(a.climate_vacant_at);
+    if (lightsOffAt)
+        scheduled.push({ at: lightsOffAt, text: (d) => t("lights_off_in", { t: d }) });
+    if (fansOffAt)
+        scheduled.push({ at: fansOffAt, text: (d) => t("fans_off_in", { t: d }) });
+    const climateIds = a.climates ?? [];
+    const climateOn = climateIds.some((id) => isClimateOn(hass.states[id]));
+    const action = a.climate_vacant_action;
+    if (climateAt && climateOn && action && action !== "none") {
+        const heating = climateIds.some((id) => hass.states[id]?.state === "heat");
+        const key = CLIMATE_VACANT_IN[action] ?? (heating ? "climate_setback_heat_in" : "climate_setback_in");
+        scheduled.push({ at: climateAt, text: (d) => t(key, { t: d }) });
+    }
+    return scheduled.sort((x, y) => x.at.getTime() - y.at.getTime());
+}
+/** Phrase principale : la situation la plus importante de la pièce, avec ses notes. */
+function nowState(ctx, groups, scheduled) {
+    const { hass, a, t, night, occupied, countdown } = ctx;
+    const lightsOffAt = parseDate(a.lights_off_at);
+    const vacancyAt = parseDate(a.vacancy_at);
+    const manual = groups.filter((g) => g.auto === "manual");
+    if (a.lights_warning && lightsOffAt) {
+        return {
+            line: { text: t("warning", { t: countdown(lightsOffAt) }), icon: "timer", tone: "countdown" },
+            notes: [t("note_warning")],
+            ticking: true,
+        };
+    }
+    if (ctx.sleeping)
+        return sleepState(ctx, manual, scheduled);
+    if (manual.length)
+        return { line: manualLine(ctx, manual), notes: [], ticking: false };
+    if (a.vacancy_pending && vacancyAt) {
+        return {
+            line: { text: t("vacancy", { t: countdown(vacancyAt) }), icon: "timerOutline", tone: "countdown" },
+            notes: [],
+            ticking: true,
+        };
+    }
+    if (!occupied && scheduled.length) {
+        const [first, ...rest] = scheduled;
+        return {
+            line: { text: first.text(countdown(first.at)), icon: "timerOutline", tone: "countdown" },
+            notes: rest.map((next) => next.text(countdown(next.at))),
+            ticking: true,
+        };
+    }
+    if (groups.length && groups.every((g) => g.auto === "paused")) {
+        return {
+            line: { text: t("paused"), icon: "pause", tone: "calm", action: { kind: "enable", label: t("enable") } },
+            notes: [],
+            ticking: false,
+        };
+    }
+    // Pièce gardée occupée par une entité de maintien (TV…), sans détecteur actif
+    if (occupied && a.presence_hold_active && !(a.presence_sensors ?? []).some((e) => isOn(hass, e))) {
+        const holder = (a.presence_hold_entities ?? []).find((e) => {
+            const state = hass.states[e];
+            return state && !HOLD_INACTIVE.has(state.state);
+        });
+        return {
+            line: { text: t("hold", { name: holder ? friendly(hass, holder) : "…" }), icon: "tv", tone: "occupied" },
+            notes: [],
+            ticking: false,
+        };
+    }
+    const line = occupied
+        ? night
+            ? { text: t("occupied_night"), icon: "moon", tone: "night" }
+            : { text: t("occupied"), icon: "account", tone: "occupied" }
+        : night
+            ? { text: t("vacant_night"), icon: "moon", tone: "night" }
+            : { text: t("vacant"), icon: "home", tone: "calm" };
+    return { line, notes: [], ticking: false };
+}
+/** En sommeil : jusqu'à quand, lampes allumées à la main, prochaine extinction, dormeur présumé. */
+function sleepState(ctx, manual, scheduled) {
+    const { hass, room, a, t, occupied, presumed, clock, countdown } = ctx;
+    const sleepingUntil = parseDate(a.sleeping_until);
+    const line = {
+        text: sleepingUntil ? t("sleeping", { h: clock(sleepingUntil) }) : t("sleeping_plain"),
+        icon: "sleep",
+        tone: "night",
+        action: room.sleeping ? { kind: "wake", label: t("wake") } : undefined,
+    };
+    const notes = [];
+    let ticking = false;
+    // Une lampe allumée à la main garde la durée réglée, puis s'éteint.
+    const timed = manual.filter((g) => !g.morning && !g.untilVacant);
+    const until = earliest(timed.map((g) => g.until));
+    if (until)
+        notes.push(t("manual", { what: groupWords(timed, t), h: clock(until) }));
+    if (!occupied && scheduled.length) {
+        notes.push(scheduled[0].text(countdown(scheduled[0].at)));
+        ticking = true;
+    }
+    const hasFansOrClimate = !!(a.fans?.length || a.climates?.length);
+    if (presumed && !occupied && hasFansOrClimate)
+        notes.push(t("note_presumed"));
+    else if (a.sleep_source === "lights_off" && a.bedtime_gesture === "until_vacant") {
+        notes.push(t("note_sleep_until_vacant"));
+    }
+    else if (a.sleep_source === "entity" && a.sleep_entity) {
+        notes.push(t("note_sleep_entity", { name: friendly(hass, a.sleep_entity) }));
+    }
+    return { line, notes, ticking };
+}
+/**
+ * Contrôle manuel : les groupes à durée réglée d'abord, avec leur échéance la
+ * plus proche, puis ceux qui tiennent jusqu'au matin (ou au réveil).
+ */
+function manualLine(ctx, manual) {
+    const { room, t, wake, clock } = ctx;
+    const timed = manual.filter((g) => !g.morning && !g.untilVacant);
+    const morning = manual.filter((g) => g.morning);
+    const until = earliest((timed.length ? timed : morning).map((g) => g.until));
+    const h = until ? clock(until) : "…";
+    let text;
+    if (!timed.length && !morning.length) {
+        text = t("manual_until_vacant");
+    }
+    else if (!timed.length) {
+        text = t(wake ? "manual_wake" : "manual_morning", { what: groupWords(morning, t), h });
+    }
+    else if (morning.length) {
+        text = t(wake ? "manual_mixed_wake" : "manual_mixed", {
+            what: groupWords(timed, t),
+            h,
+            rest: groupWords(morning, t).toLowerCase(),
+        });
+    }
+    else {
+        text = t("manual", { what: groupWords(timed, t), h });
+    }
+    return {
+        text,
+        icon: "hand",
+        tone: "manual",
+        action: room.resume ? { kind: "resume", label: t("resume") } : undefined,
+    };
+}
+/** Notes secondaires, par ordre d'importance, après celles de la phrase principale. */
+function secondaryNotes(ctx, groups, line) {
+    const { hass, room, a, t, night, sleeping, occupied, clock } = ctx;
+    const has = (kind) => groups.some((g) => g.kind === kind);
+    const paused = (kind) => groups.some((g) => g.kind === kind && g.auto === "paused");
+    const notes = [];
+    if (room.forced_night && isOn(hass, room.forced_night)) {
+        const until = parseDate(hass.states[room.forced_night]?.attributes.until);
+        notes.push(t("note_forced_night", { h: until ? clock(until) : "…" }));
+    }
+    // La phrase « tout est en pause » le dit déjà
+    if (line.action?.kind !== "enable") {
+        for (const g of groups)
+            if (g.auto === "paused")
+                notes.push(t(PAUSED_NOTE[g.kind]));
+    }
+    const applied = has("climate") && !occupied ? a.climate_vacant_applied : null;
+    if (applied === "off")
+        notes.push(t("note_climate_off"));
+    else if (applied === "eco")
+        notes.push(t("note_climate_eco"));
+    else if (applied === "setback")
+        notes.push(t("note_climate_setback"));
+    if (has("lights") && a.daylight_locked)
+        notes.push(t(a.illuminance_sensor ? "note_daylight" : "note_sun_up"));
+    if (has("lights") && a.lights_held && !paused("lights")) {
+        // Répit du réveil : jusqu'à une heure précise depuis Lumina 0.10.2
+        const held = parseDate(a.wake_hold_until);
+        notes.push(held ? t("note_lights_held_until", { h: clock(held) }) : t("note_lights_held"));
+    }
+    if (has("lights") && night && !sleeping && !paused("lights") && num(hass, room.night_brightness) === 0) {
+        notes.push(t("note_no_night_light"));
+    }
+    return notes;
+}
+/**
+ * Un panneau par groupe, sauf pour un groupe que Lumina ne gère plus
+ * (automatisme en pause) ou masqué dans la configuration de la carte.
+ */
+function buildPanes(ctx, groups, config, pending) {
+    const { t, wake, clock } = ctx;
+    const builders = { lights: lightsPane, fans: fansPane, climate: climatePane };
+    return groups
+        .filter((g) => g.auto !== "paused" && !config.hide_panes?.includes(g.kind))
+        .map((g) => {
+        const manualHint = g.untilVacant
+            ? t("hint_manual_until_vacant")
+            : g.morning
+                ? t(wake ? "hint_manual_wake" : "hint_manual_morning")
+                : t("hint_manual", { h: g.until ? clock(g.until) : "…" });
+        return builders[g.kind](ctx, g, manualHint, pending[g.kind]);
+    });
+}
+/** Date la plus proche, undefined si aucune. */
+function earliest(dates) {
+    return dates.filter((d) => d !== null).sort((x, y) => x.getTime() - y.getTime())[0];
+}
+/** « Lumière et ventilateur » : les groupes nommés dans une phrase. */
+function groupWords(groups, t) {
+    return joinWords(groups.map((g) => g.word), t("w_and"));
+}
+/**
+ * Détecteurs de présence muets (piles, connexion) : depuis quand, et ce que
+ * Lumina en fait. Tous muets, il garde la pièce occupée ou, depuis Lumina
+ * 0.12, n'éteint plus rien.
+ */
+function deadSensorsNote(ctx) {
+    const { hass, a, occupied, t, language, now } = ctx;
+    const sensors = a.presence_sensors ?? [];
+    const dead = sensors.filter((e) => {
+        const state = hass.states[e];
+        return !state || state.state === "unavailable" || state.state === "unknown";
+    });
+    if (!dead.length)
+        return null;
+    const first = earliest(dead.map((e) => parseDate(hass.states[e]?.last_changed)));
+    const since = first ? formatSince(first, now, language, t) : "";
+    if (dead.length < sensors.length) {
+        return t("note_sensor_dead", {
+            name: joinWords(dead.map((e) => friendly(hass, e)), t("w_and")),
+            since,
+        });
+    }
+    const plural = sensors.length > 1;
+    if (occupied)
+        return t(plural ? "note_sensors_unavailable" : "note_sensor_unavailable", { since });
+    if (a.presence_unknown === true)
+        return t(plural ? "note_sensors_blind" : "note_sensor_blind", { since });
+    return t(plural ? "note_sensors_dead" : "note_sensor_dead_plain", { since });
+}
+/** L'échéance tombe-t-elle à l'heure de fin de nuit ? (contrôle manuel « jusqu'au matin ») */
+function isNightEnd(hass, nightEnd, until) {
+    const [h, m] = (nightEnd ? (hass.states[nightEnd]?.state ?? "") : "").split(":").map(Number);
+    return Number.isFinite(h) && Number.isFinite(m) && until.getHours() === h && until.getMinutes() === m;
+}
+function autoState(hass, autoEntity, overrideUntil) {
+    if (autoEntity && hass.states[autoEntity]?.state === "off")
+        return "paused";
+    if (overrideUntil)
+        return "manual";
+    return "auto";
+}
+/**
+ * Tout ce qui est affiché sauf les textes de la phrase et des notes, où vivent
+ * les comptes à rebours : si cette clé ne change pas d'une seconde à l'autre,
+ * il suffit de mettre ces textes à jour.
+ */
+function tickKey(view) {
+    return JSON.stringify({ ...view, now: { ...view.now, text: "" }, notes: view.notes.length });
+}
+
+// --- settings.ts ---
+// Onglets de réglages : quelles entités de la pièce, dans quel ordre, avec
+// quels textes.
+const ALL_ANY = { all: "o_all", any: "o_any" };
+const CLIMATE_ACTIONS = {
+    off: "o_climate_off",
+    eco: "o_climate_eco",
+    setback: "o_climate_setback",
+    none: "o_climate_none",
+};
+const FANS_WITH_CLIMATE = { normal: "o_fans_normal", mix: "o_fans_mix", off: "o_fans_off" };
+const BEDTIME = {
+    override: "o_bedtime_override",
+    until_vacant: "o_bedtime_until_vacant",
+    until_wake: "o_bedtime_until_wake",
+};
+const BEDTIME_HELP = {
+    override: "h_bedtime_override",
+    until_vacant: "h_bedtime_until_vacant",
+    until_wake: "h_bedtime_until_wake",
+};
+const TABS = [
+    {
+        id: "lights",
+        label: "tab_lights",
+        icon: "lightbulb",
+        rows: [
+            ["auto_lights", "switch", "s_auto"],
+            ["lux_threshold", "number", "s_lux_threshold"],
+            ["day_brightness", "number", "s_day_brightness"],
+            // Lumina 0.13
+            ["evening_brightness", "number", "s_evening_brightness"],
+            ["night_brightness", "number", "s_night_brightness", "h_night_brightness"],
+            ["day_color_temp", "number", "s_day_color_temp", "h_color_temp"],
+            ["evening_color_temp", "number", "s_evening_color_temp", "h_color_temp"],
+            ["night_color_temp", "number", "s_night_color_temp", "h_color_temp"],
+            ["light_off_delay", "number", "s_light_off_delay"],
+            ["night_light_off_delay", "number", "s_night_light_off_delay"],
+            ["light_warning_duration", "number", "s_light_warning_duration", "h_light_warning_duration"],
+            ["daylight_off_lux", "number", "s_daylight_off_lux", "h_daylight_off_lux"],
+            // Lumina 0.15, pièce sans capteur de luminosité
+            ["sunset_advance", "number", "s_sunset_advance", "h_sun_margin"],
+            ["sunrise_delay", "number", "s_sunrise_delay", "h_sun_margin"],
+            ["lights_mode", "select", "s_lights_mode", undefined, ALL_ANY],
+        ],
+    },
+    {
+        id: "fans",
+        label: "tab_fans",
+        icon: "fan",
+        rows: [
+            ["auto_fans", "switch", "s_auto"],
+            ["temperature_threshold", "number", "s_temperature_threshold"],
+            ["night_temperature_threshold", "number", "s_night_temperature_threshold"],
+            ["fan_min_speed", "number", "s_fan_min_speed", "h_fan_min_speed"],
+            ["fan_speed_range", "number", "s_fan_speed_range", "h_fan_speed_range"],
+            ["fan_off_delay", "number", "s_fan_off_delay"],
+            ["night_fan_off_delay", "number", "s_night_fan_off_delay"],
+            ["fans_mode", "select", "s_fans_mode", undefined, ALL_ANY],
+        ],
+    },
+    {
+        id: "climate",
+        label: "tab_climate",
+        icon: "climate",
+        rows: [
+            ["auto_climate", "switch", "s_auto"],
+            ["climate_vacant_day", "select", "s_climate_vacant_day", "h_climate_vacant", CLIMATE_ACTIONS],
+            ["climate_vacant_night", "select", "s_climate_vacant_night", "h_climate_vacant_night", CLIMATE_ACTIONS],
+            ["climate_vacant_delay", "number", "s_climate_vacant_delay", "h_climate_vacant_delay"],
+            // Lumina 0.16
+            ["evening_climate_temperature", "number", "s_evening_climate_temperature", "h_evening_climate_temperature"],
+            ["fans_with_climate", "select", "s_fans_with_climate", undefined, FANS_WITH_CLIMATE],
+            ["fan_mix_speed", "number", "s_fan_mix_speed"],
+        ],
+    },
+    {
+        id: "night",
+        label: "tab_night",
+        icon: "moon",
+        rows: [
+            ["forced_night", "switch", "s_forced_night", "h_forced_night"],
+            ["sleeping", "switch", "s_sleeping", "h_sleeping"],
+            // Lumina 0.13
+            ["evening_start", "time", "s_evening_start", "h_evening_window"],
+            ["night_start", "time", "s_night_start", "h_night_window"],
+            ["night_end", "time", "s_night_end"],
+            // Lumina 0.11, avec Workday ou un calendrier de vacances
+            ["night_end_day_off", "time", "s_night_end_day_off", "h_night_end_day_off"],
+            ["night_end_holidays", "time", "s_night_end_holidays", "h_night_end_holidays"],
+            ["bedtime_gesture", "select", "s_bedtime_gesture", undefined, BEDTIME, BEDTIME_HELP],
+            ["sleep_brightness", "number", "s_sleep_brightness", "h_sleep_brightness"],
+            // Lumina avant 0.10
+            ["night_override_until_morning", "switch", "s_night_override_until_morning", "h_night_override_until_morning"],
+        ],
+    },
+    {
+        id: "presence",
+        label: "tab_presence",
+        icon: "presence",
+        rows: [
+            ["vacancy_confirmation", "number", "s_vacancy_confirmation", "h_vacancy_confirmation"],
+            ["override_duration", "number", "s_override_duration", "h_override_duration"],
+        ],
+    },
+];
+/** Onglets de réglages, limités aux entités qui existent pour la pièce. */
+function settingTabs(room, t) {
+    return TABS.map((tab) => ({
+        id: tab.id,
+        label: t(tab.label),
+        icon: tab.icon,
+        rows: tab.rows
+            .filter(([key]) => room[key])
+            .map(([key, kind, label, help, options, optionHelp]) => ({
+            key,
+            entity: room[key],
+            kind,
+            label: t(rowLabel(room, key, label)),
+            help: help ? t(help) : undefined,
+            options: options && translateValues(options, t),
+            optionHelp: optionHelp && translateValues(optionHelp, t),
+        })),
+    })).filter((tab) => tab.rows.length > 0);
+}
+/** Avec des fins de nuit de repos ou de vacances, la fin de nuit seule vaut pour la semaine. */
+function rowLabel(room, key, label) {
+    return key === "night_end" && (room.night_end_day_off || room.night_end_holidays) ? "s_night_end_workday" : label;
+}
+function translateValues(keys, t) {
+    return Object.fromEntries(Object.entries(keys).map(([option, key]) => [option, t(key)]));
+}
+
+// --- steps.ts ---
+// Valeurs atteintes par les boutons − / +, les curseurs et le clavier.
 /**
  * Pas « confortable » pour un réglage : ~10 % de la valeur, sans dépasser
  * 1/40 de la plage, arrondi à 1, 2 ou 5 × 10ⁿ et au pas de l'entité.
@@ -2167,10 +2195,73 @@ function snap(value, step) {
         return 100;
     return Math.min(100, Math.max(0, Math.round(Math.round(value / step) * step)));
 }
-function formatValue(value, step, language) {
-    const digits = step < 1 ? Math.min(2, String(step).split(".")[1]?.length ?? 1) : 0;
-    return formatNumber(value, language, digits, digits);
+/** Valeur suivante d'un réglage : sur un multiple du pas confortable, dans ses bornes. */
+function nextValue(current, direction, range, unit) {
+    const { min, max, step } = range;
+    const increment = unit === "s" || unit === "min" ? durationStep(current, step, min, max, unit) : smartStep(current, step, min, max);
+    // Arrondi au multiple de l'incrément, pour rester sur des valeurs rondes
+    const next = direction > 0
+        ? Math.floor(current / increment + 1e-9) * increment + increment
+        : Math.ceil(current / increment - 1e-9) * increment - increment;
+    return Math.min(max, Math.max(min, Number(next.toFixed(6))));
 }
+/** Valeur d'un curseur (0 à 100) après une touche, undefined si elle ne le règle pas. */
+function sliderKeyValue(key, current, step) {
+    if (key === "Home")
+        return 0;
+    if (key === "End")
+        return 100;
+    const small = Math.max(5, step);
+    const big = Math.max(20, step);
+    const delta = {
+        ArrowRight: small,
+        ArrowUp: small,
+        ArrowLeft: -small,
+        ArrowDown: -small,
+        PageUp: big,
+        PageDown: -big,
+    }[key];
+    return delta === undefined ? undefined : snap(Math.min(100, Math.max(0, current + delta)), step);
+}
+
+// --- timers.ts ---
+// Envois différés : une minuterie par clé, relancée à chaque nouveau geste.
+class KeyedTimers {
+    _ids = new Map();
+    /** Lance `action` dans `delay` ms ; remplace la minuterie de même clé. */
+    start(key, delay, action) {
+        window.clearTimeout(this._ids.get(key));
+        this._ids.set(key, window.setTimeout(action, delay));
+    }
+    cancel(key) {
+        window.clearTimeout(this._ids.get(key));
+    }
+}
+
+// --- actions.ts ---
+// Services Home Assistant qui appliquent un geste de la carte.
+/** Appels qui règlent un groupe à `value` % ; un simple interrupteur est allumé ou éteint. */
+function levelCalls(kind, entities, value) {
+    const prefix = kind === "lights" ? "light." : "fan.";
+    const adjustable = entities.filter((id) => id.startsWith(prefix));
+    const others = entities.filter((id) => !id.startsWith(prefix));
+    if (kind === "lights" && value === 0) {
+        return [{ domain: "homeassistant", service: "turn_off", data: { entity_id: entities } }];
+    }
+    const calls = [];
+    if (adjustable.length) {
+        calls.push(kind === "lights"
+            ? { domain: "light", service: "turn_on", data: { entity_id: adjustable, brightness_pct: value } }
+            : { domain: "fan", service: "set_percentage", data: { entity_id: adjustable, percentage: value } });
+    }
+    if (others.length) {
+        calls.push({ domain: "homeassistant", service: value === 0 ? "turn_off" : "turn_on", data: { entity_id: others } });
+    }
+    return calls;
+}
+
+// --- focus.ts ---
+// Focus du clavier, gardé d'un redessin de la carte à l'autre.
 /**
  * Sélecteur qui retrouve un élément après un redessin, par ses attributs data-*
  * et son rôle : le focus du clavier ne se perd pas à chaque mise à jour.
@@ -2188,13 +2279,25 @@ const FOCUS_FALLBACK = {
     settings: '[data-action="close"]',
     close: '[data-action="settings"]',
 };
-/** Onglets des réglages : position de l'onglet atteint par chaque touche. */
-const TAB_KEYS = {
-    ArrowRight: (index, count) => (index + 1) % count,
-    ArrowLeft: (index, count) => (index - 1 + count) % count,
-    Home: () => 0,
-    End: (_, count) => count - 1,
-};
+/** Rend le focus à l'élément équivalent après un redessin. */
+function restoreFocus(root, selector, action) {
+    let target = root.querySelector(selector);
+    if (!target && action && FOCUS_FALLBACK[action])
+        target = root.querySelector(FOCUS_FALLBACK[action]);
+    // Bouton − / + désactivé en butée : le focus reste dans le même réglage
+    if (target && target.disabled) {
+        target = target.parentElement?.querySelector("button:not(:disabled)") ?? null;
+    }
+    target?.focus({ preventScroll: true });
+}
+
+// --- render.ts ---
+// Rendu de la vue principale : en-tête, phrase, notes, panneaux et ambiance.
+// Fonctions sans état, de la vue calculée vers du HTML.
+
+
+
+
 const PANE_ICONS = {
     lights: ["lightbulb", "lightbulbOff"],
     fans: ["fan", "fanOff"],
@@ -2203,14 +2306,297 @@ const PANE_ICONS = {
 function paneIcon(pane) {
     return PANE_ICONS[pane.kind][pane.on ? 0 : 1];
 }
-/**
- * Tout ce qui est affiché sauf les textes de la phrase et des notes, où vivent
- * les comptes à rebours : si cette clé ne change pas d'une seconde à l'autre,
- * il suffit de mettre ces textes à jour.
- */
-function tickKey(view) {
-    return JSON.stringify({ ...view, now: { ...view.now, text: "" }, notes: view.notes.length });
+function shownNotes(view, open) {
+    return open ? view.notes : view.notes.slice(0, 2);
 }
+function renderMain(ctx, view, hasSettings) {
+    const t = ctx.t;
+    // Sans nom (option hide_name), l'en-tête ne garde que ses commandes :
+    // pastilles à gauche, roue dentée à droite, et disparaît s'il n'en reste aucune.
+    const hideName = Boolean(ctx.config.hide_name);
+    const controls = `${view.status === "ok" ? (view.sleeping ? "" : renderPeriod(ctx, view)) + renderSleep(ctx, view) : ""}${hasSettings && view.status === "ok"
+        ? `<button class="icon-btn settings" data-action="settings" title="${esc(t("settings"))}" aria-label="${esc(t("settings"))}">${svg("cog")}</button>`
+        : ""}`;
+    const header = hideName && !controls
+        ? ""
+        : `
+    <header class="head${hideName ? " no-name" : ""}">
+      ${hideName ? "" : `<div class="name">${esc(view.name)}</div>`}
+      ${controls}
+    </header>`;
+    const now = view.now;
+    const action = now.action
+        ? `<button class="now-action" data-action="${now.action.kind}">${esc(now.action.label)}</button>`
+        : "";
+    // Un compte à rebours ne doit pas être lu à voix haute chaque seconde.
+    const nowLine = `
+    <div class="now" role="status" aria-live="${view.ticking ? "off" : "polite"}">
+      <span class="now-icon">${svg(now.icon)}</span>
+      <span class="now-text">${esc(now.text)}</span>
+      ${action}
+    </div>`;
+    const shown = shownNotes(view, ctx.notesOpen);
+    const toggle = view.notes.length > 2
+        ? `<li class="notes-toggle"><button data-action="notes" aria-expanded="${ctx.notesOpen}"
+          ${ctx.notesOpen ? "" : `aria-label="${esc(t("notes_more_label"))}"`}>${esc(ctx.notesOpen ? t("notes_less") : t("notes_more", { n: view.notes.length - shown.length }))}</button></li>`
+        : "";
+    const notes = view.notes.length
+        ? `<ul class="notes">${shown.map((n) => `<li class="note">${esc(n)}</li>`).join("")}${toggle}</ul>`
+        : "";
+    if (view.status !== "ok") {
+        return `<div class="card tone-alert">${header}${nowLine}</div>`;
+    }
+    const layout = controlsOf(ctx.config);
+    const panes = !view.panes.length
+        ? ""
+        : layout === "compact"
+            ? `<div class="panes compact">${view.panes.map((pane) => renderChip(ctx, pane)).join("")}</div>`
+            : layout === "status"
+                ? `<div class="lines">${view.panes.map((pane) => renderLine(ctx, pane)).join("")}</div>`
+                : `<div class="panes">${view.panes.map((pane) => renderPane(ctx, pane)).join("")}</div>`;
+    const ambient = view.ambient.length
+        ? `<div class="ambient">${view.ambient
+            .map((item) => `<button class="ambient-item" data-action="more-info" data-entity="${esc(item.entity)}"${item.title ? ` title="${esc(item.title)}"` : ""}>${svg(item.icon)}<b>${esc(item.value)}</b>${item.detail ? `<span>${esc(item.detail)}</span>` : ""}</button>`)
+            .join("")}</div>`
+        : "";
+    return `<div class="card tone-${now.tone}">${header}${nowLine}${notes}${panes}${ambient}</div>`;
+}
+function renderPeriod(ctx, view) {
+    const t = ctx.t;
+    const forcedEntity = view.entities.forced_night;
+    const label = view.night ? t("night") : view.evening ? t("evening") : t("day");
+    // Nuit naturelle : rien à basculer. Sinon : forcer ou annuler la nuit.
+    const actionable = !!forcedEntity && (!view.night || view.forcedNight);
+    const title = view.forcedNight ? t("day_now") : view.night ? label : t("night_now");
+    return `<button class="period ${view.night ? "night" : ""} ${view.forcedNight ? "forced" : ""}"
+      data-action="period" ${actionable ? "" : "disabled"} title="${esc(title)}" aria-label="${esc(title)}">
+      ${svg(view.night ? "moon" : "sun")}<span>${esc(label)}</span>
+    </button>`;
+}
+/** Bouton Sommeil (Lumina 0.10) : endort ou réveille la pièce. En sommeil, il
+ * remplace la pastille Jour / Nuit : le sommeil suit déjà les réglages de nuit. */
+function renderSleep(ctx, view) {
+    if (!view.entities.sleeping)
+        return "";
+    const t = ctx.t;
+    const title = view.sleeping ? t("wake_now") : t("sleep_now");
+    return `<button class="period sleep ${view.sleeping ? "sleeping" : ""}" data-action="sleep"
+      aria-pressed="${view.sleeping}" title="${esc(title)}" aria-label="${esc(title)}">
+      ${svg("sleep")}${view.sleeping ? `<span>${esc(t("sleep"))}</span>` : ""}
+    </button>`;
+}
+/**
+ * Panneau réduit (option `compact`) : icône pour allumer ou éteindre, valeur
+ * qui ouvre la fiche et, en contrôle manuel, une main pour rendre la main.
+ */
+function renderChip(ctx, pane) {
+    const { t } = ctx;
+    const value = pane.value;
+    const setpoint = pane.setpoint ? renderSetpoint(ctx, pane.setpoint) : "";
+    const manual = pane.auto === "manual" && pane.autoEntity
+        ? `<button class="chip-manual" data-action="auto" data-kind="${pane.kind}" title="${esc(`${pane.hint}. ${t("tap_resume")}`)}"
+        aria-label="${esc(`${pane.title} : ${t("pill_manual")}. ${t("tap_resume")}`)}">${svg("hand")}</button>`
+        : "";
+    const style = `--level:${pane.level ?? (pane.on ? 100 : 0)};${pane.spin ? `--spin:${pane.spin.toFixed(2)}s;` : ""}`;
+    return `
+    <section class="pane chip pane-${pane.kind} ${pane.on ? "on" : ""}" ${pane.mode ? `data-mode="${esc(pane.mode)}"` : ""} style="${style}">
+      <button class="pane-icon" data-action="toggle" data-kind="${pane.kind}"
+        aria-pressed="${pane.on}" title="${esc(t("toggle"))}" aria-label="${esc(`${pane.title} : ${t("toggle")}`)}">${svg(paneIcon(pane))}</button>
+      <button class="pane-value" data-action="more-info" data-entity="${esc(pane.entities[0])}"
+        title="${esc(pane.hint)}" aria-label="${esc(`${pane.title} : ${value}`)}">
+        <span class="value">${esc(value)}</span>
+      </button>
+      ${setpoint}
+      ${manual}
+    </section>`;
+}
+/** Consigne de la clim : − / +, envoyée après une pause (voir _setpoint). */
+function renderSetpoint(ctx, sp) {
+    const { t } = ctx;
+    const language = ctx.language;
+    return `<div class="stepper setpoint" role="group" aria-label="${esc(t("setpoint"))}">
+      <button data-action="setpoint" data-dir="-1" ${sp.value <= sp.min ? "disabled" : ""}
+        title="${esc(t("setpoint_down"))}" aria-label="${esc(t("setpoint_down"))}">${svg("minus")}</button>
+      <div class="stepper-value ${ctx.pending.climate !== undefined ? "pending" : ""}">
+        <span>${esc(formatValue(sp.value, sp.step, language))}&nbsp;°C</span>
+      </div>
+      <button data-action="setpoint" data-dir="1" ${sp.value >= sp.max ? "disabled" : ""}
+        title="${esc(t("setpoint_up"))}" aria-label="${esc(t("setpoint_up"))}">${svg("plus")}</button>
+    </div>`;
+}
+/** Pastille Auto / Manuel / En pause : met en pause, rend la main ou réactive. */
+function renderPill(ctx, pane) {
+    const { t } = ctx;
+    if (!pane.autoEntity)
+        return "";
+    const pillLabel = pane.auto === "auto" ? t("pill_auto") : pane.auto === "manual" ? t("pill_manual") : t("pill_paused");
+    const pillTitle = pane.auto === "manual" ? t("tap_resume") : pane.auto === "paused" ? t("tap_enable") : t("tap_pause");
+    const pillIcon = pane.auto === "auto" ? "auto" : pane.auto === "manual" ? "hand" : "pause";
+    return `<button class="pill pill-${pane.auto}" data-action="auto" data-kind="${pane.kind}" title="${esc(pillTitle)}"
+        aria-label="${esc(`${pane.title} : ${pillLabel}. ${pillTitle}`)}">${svg(pillIcon)}${esc(pillLabel)}</button>`;
+}
+/**
+ * Ligne d'état (option `controls: status`) : ce que fait le groupe et ce que
+ * Lumina fera ensuite, sans commande d'appareil. Les autres cartes de la page
+ * commandent lumière, ventilateur et clim ; la pastille garde les gestes
+ * propres à Lumina (pause, rendre la main) et la valeur ouvre la fiche.
+ */
+function renderLine(ctx, pane) {
+    const sp = pane.setpoint;
+    const value = sp && pane.on ? `${pane.value} · ${formatValue(sp.value, sp.step, ctx.language)}\u00a0°C` : pane.value;
+    const style = `--level:${pane.level ?? (pane.on ? 100 : 0)};${pane.spin ? `--spin:${pane.spin.toFixed(2)}s;` : ""}`;
+    return `
+    <section class="pane line pane-${pane.kind} ${pane.on ? "on" : ""}" ${pane.mode ? `data-mode="${esc(pane.mode)}"` : ""} style="${style}">
+      <span class="pane-icon" aria-hidden="true">${svg(paneIcon(pane))}</span>
+      <button class="pane-value" data-action="more-info" data-entity="${esc(pane.entities[0])}">
+        <span class="line-head"><span class="pane-title">${esc(pane.title)}</span><span class="value">${esc(value)}</span></span>
+        <span class="hint">${esc(pane.hint)}</span>
+      </button>
+      ${renderPill(ctx, pane)}
+    </section>`;
+}
+function renderPane(ctx, pane) {
+    const { t } = ctx;
+    const icon = paneIcon(pane);
+    const pill = renderPill(ctx, pane);
+    const level = pane.level ?? (pane.on ? 100 : 0);
+    const slider = pane.setpoint
+        ? renderSetpoint(ctx, pane.setpoint)
+        : pane.level !== null
+            ? `<div class="slider ${pane.level === 0 ? "zero" : ""}" role="slider" tabindex="0"
+            aria-label="${esc(pane.title)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pane.level}" aria-valuetext="${pane.level} %"
+            data-kind="${pane.kind}" style="--value:${pane.level}">
+            <div class="slider-fill"></div><div class="slider-thumb"></div>
+          </div>`
+            : "";
+    const style = `--level:${level};${pane.spin ? `--spin:${pane.spin.toFixed(2)}s;` : ""}`;
+    return `
+    <section class="pane pane-${pane.kind} ${pane.on ? "on" : ""}" ${pane.mode ? `data-mode="${esc(pane.mode)}"` : ""} style="${style}">
+      <div class="pane-top">
+        <button class="pane-icon" data-action="toggle" data-kind="${pane.kind}"
+          aria-pressed="${pane.on}" title="${esc(t("toggle"))}" aria-label="${esc(`${pane.title} : ${t("toggle")}`)}">${svg(icon)}</button>
+        ${pill}
+      </div>
+      <button class="pane-value" data-action="more-info" data-entity="${esc(pane.entities[0])}">
+        <span class="pane-title">${esc(pane.title)}${pane.detail ? ` · ${esc(pane.detail)}` : ""}</span>
+        <span class="value">${esc(pane.value)}</span>
+      </button>
+      ${slider}
+      <div class="hint">${esc(pane.hint)}</div>
+    </section>`;
+}
+
+// --- render-settings.ts ---
+// Rendu des réglages : onglets et lignes, sans état.
+
+
+
+
+function renderSettings(ctx, view, tabs, current) {
+    const t = ctx.t;
+    const nav = `<div class="tabs" role="tablist">${tabs
+        .map((tab) => `<button class="tab" role="tab" id="tab-${tab.id}" data-action="tab" data-tab="${tab.id}"
+          aria-selected="${tab.id === current.id}" aria-controls="tabpanel" tabindex="${tab.id === current.id ? 0 : -1}"
+          title="${esc(tab.label)}" aria-label="${esc(tab.label)}">${svg(tab.icon)}<span>${esc(tab.label)}</span></button>`)
+        .join("")}</div>`;
+    const rows = current.rows.map((row) => renderRow(ctx, row)).join("");
+    return `
+    <div class="card tone-calm">
+      <header class="head">
+        <button class="icon-btn" data-action="close" title="${esc(t("back"))}" aria-label="${esc(t("back"))}">${svg("back")}</button>
+        <div class="name">${esc(t("settings"))}<span class="subtitle">${esc(view.name)}</span></div>
+      </header>
+      ${nav}
+      <div class="rows" role="tabpanel" id="tabpanel" aria-labelledby="tab-${current.id}">${rows}</div>
+    </div>`;
+}
+function renderRow(ctx, row) {
+    const { t } = ctx;
+    const { language } = ctx;
+    const state = ctx.state(row.entity);
+    const help = (state && row.optionHelp?.[state.state]) ?? row.help;
+    const text = `<div class="row-text"><div class="row-label">${esc(row.label)}</div>${help ? `<div class="row-help">${esc(help)}</div>` : ""}</div>`;
+    // Juste après un redémarrage de Lumina, un réglage peut être inconnu
+    if (!state || state.state === "unavailable" || state.state === "unknown") {
+        return `<div class="row">${text}<span class="hint">—</span></div>`;
+    }
+    if (row.kind === "switch") {
+        const on = state.state === "on";
+        return `<div class="row">${text}<button class="switch" role="switch" aria-checked="${on}"
+      data-action="switch" data-entity="${esc(row.entity)}" aria-label="${esc(row.label)}"></button></div>`;
+    }
+    if (row.kind === "time") {
+        const value = state.state.slice(0, 5);
+        return `<div class="row">${text}<input class="time-input" type="time" value="${esc(value)}"
+      data-action="time" data-entity="${esc(row.entity)}" aria-label="${esc(row.label)}"></div>`;
+    }
+    if (row.kind === "select") {
+        const options = state.attributes.options ?? [];
+        const buttons = options
+            .map((option) => {
+            const label = row.options?.[option] ?? option;
+            return `<button data-action="select" data-entity="${esc(row.entity)}" data-option="${esc(option)}"
+          aria-pressed="${state.state === option}">${esc(label)}</button>`;
+        })
+            .join("");
+        return `<div class="row stacked">${text}<div class="segmented" role="group" aria-label="${esc(row.label)}">${buttons}</div></div>`;
+    }
+    // Réglage numérique
+    const { min, max, step } = numberRange(state);
+    const pending = ctx.numbers.get(row.entity);
+    const value = pending ?? Number(state.state);
+    const unit = state.attributes.unit_of_measurement;
+    // Durée lisible en gros, valeur brute en infobulle
+    const duration = formatDuration(value, unit, t);
+    const raw = `${formatValue(value, step, language)}${unit ? ` ${unit}` : ""}`;
+    return `<div class="row">${text}
+    <div class="stepper" role="group" aria-label="${esc(row.label)}">
+      <button data-action="step" data-dir="-1" data-entity="${esc(row.entity)}" ${value <= min ? "disabled" : ""}
+        aria-label="${esc(t("step_down", { name: row.label }))}">${svg("minus")}</button>
+      <button class="stepper-value ${pending !== undefined ? "pending" : ""}" data-action="more-info" data-entity="${esc(row.entity)}"
+        ${duration ? `title="${esc(raw)}"` : ""} aria-label="${esc(`${row.label} : ${duration ?? raw}`)}">
+        <span>${esc(duration ?? raw).replace(/ /g, "&nbsp;")}</span>
+      </button>
+      <button data-action="step" data-dir="1" data-entity="${esc(row.entity)}" ${value >= max ? "disabled" : ""}
+        aria-label="${esc(t("step_up", { name: row.label }))}">${svg("plus")}</button>
+    </div></div>`;
+}
+
+// --- card.ts ---
+// Élément <lumina-card> : cycle de vie et gestes. Quoi montrer est décidé dans
+// view.ts, le HTML est produit par render.ts et render-settings.ts ; ce fichier
+// garde l'état de la carte et transmet les gestes à Home Assistant.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+/** Pause après un appui sur − / + avant d'envoyer la valeur : les appuis rapides sont regroupés. */
+const SEND_DELAY_MS = 700;
+/** Temps laissé à Home Assistant pour renvoyer l'état d'un réglage envoyé. */
+const NUMBER_ECHO_MS = 1500;
+/** Durée d'affichage de la valeur choisie (curseur, consigne), le temps que l'état suive. */
+const PENDING_HOLD_MS = 2500;
+/** Durée du message qui permet d'annuler une mise en pause. */
+const UNDO_NOTICE_MS = 8000;
+/** Rafraîchissement des comptes à rebours. */
+const TICK_MS = 1000;
+/** Onglets des réglages : position de l'onglet atteint par chaque touche. */
+const TAB_KEYS = {
+    ArrowRight: (index, count) => (index + 1) % count,
+    ArrowLeft: (index, count) => (index - 1 + count) % count,
+    Home: () => 0,
+    End: (_, count) => count - 1,
+};
 class LuminaCard extends BaseElement {
     _config;
     _hass;
@@ -2221,16 +2607,13 @@ class LuminaCard extends BaseElement {
     _notesOpen = false;
     _tab;
     _pending = {};
-    _pendingTimers = {};
     _numbers = new Map();
-    _numberTimers = new Map();
+    /** Envois différés et valeurs affichées en attendant la réponse. */
+    _timers = new KeyedTimers();
     _tick;
     /** Ce qui est affiché, hors textes des comptes à rebours (voir tickKey). */
     _drawnKey;
     _dragging;
-    _setpointTimer;
-    /** Envoi différé de la valeur d'un curseur réglé au clavier. */
-    _sliderTimers = {};
     /** Redessin retenu pendant la saisie d'une heure, à faire une fois le champ quitté. */
     _stale = false;
     _root;
@@ -2344,14 +2727,31 @@ class LuminaCard extends BaseElement {
         const focused = this._root.activeElement;
         return focused?.matches?.("input") ? focused : undefined;
     }
+    _renderContext() {
+        return {
+            config: this._config,
+            language: this._language,
+            t: this._t,
+            notesOpen: this._notesOpen,
+            pending: this._pending,
+            numbers: this._numbers,
+            state: (entityId) => this._state(entityId),
+        };
+    }
     _draw() {
         const view = this._view;
         const t = this._t;
         const tabs = settingTabs(view.entities, t);
         const hasSettings = tabs.length > 0 && !this._config.hide_settings;
-        const body = this._settingsOpen && hasSettings && view.status === "ok"
-            ? this._renderSettings(view, tabs)
-            : this._renderMain(view, hasSettings);
+        const ctx = this._renderContext();
+        let body;
+        if (this._settingsOpen && hasSettings && view.status === "ok") {
+            const current = tabs.find((tab) => tab.id === this._tab) ?? tabs[0];
+            this._tab = current.id;
+            body = renderSettings(ctx, view, tabs, current);
+        }
+        else
+            body = renderMain(ctx, view, hasSettings);
         // Geste pendant une saisie : Safari ne donne pas le focus au bouton touché,
         // le champ est encore actif. L'heure tapée part avant qu'il soit remplacé.
         const edited = this._editedInput();
@@ -2362,267 +2762,12 @@ class LuminaCard extends BaseElement {
         const selector = focusSelector(focused);
         this._root.innerHTML = `<style>${STYLES}</style><ha-card>${body}</ha-card>`;
         if (selector)
-            this._restoreFocus(selector, focused.dataset.action);
+            restoreFocus(this._root, selector, focused.dataset.action);
         this._drawnKey = this._settingsOpen ? undefined : tickKey(view);
         if (view.ticking)
             this._startTick();
         else
             this._stopTick();
-    }
-    _restoreFocus(selector, action) {
-        let target = this._root.querySelector(selector);
-        if (!target && action && FOCUS_FALLBACK[action])
-            target = this._root.querySelector(FOCUS_FALLBACK[action]);
-        // Bouton − / + désactivé en butée : le focus reste dans le même réglage
-        if (target && target.disabled) {
-            target = target.parentElement?.querySelector("button:not(:disabled)") ?? null;
-        }
-        target?.focus({ preventScroll: true });
-    }
-    _renderMain(view, hasSettings) {
-        const t = this._t;
-        // Sans nom (option hide_name), l'en-tête ne garde que ses commandes :
-        // pastilles à gauche, roue dentée à droite, et disparaît s'il n'en reste aucune.
-        const hideName = Boolean(this._config.hide_name);
-        const controls = `${view.status === "ok" ? (view.sleeping ? "" : this._renderPeriod(view)) + this._renderSleep(view) : ""}${hasSettings && view.status === "ok"
-            ? `<button class="icon-btn settings" data-action="settings" title="${esc(t("settings"))}" aria-label="${esc(t("settings"))}">${svg("cog")}</button>`
-            : ""}`;
-        const header = hideName && !controls
-            ? ""
-            : `
-      <header class="head${hideName ? " no-name" : ""}">
-        ${hideName ? "" : `<div class="name">${esc(view.name)}</div>`}
-        ${controls}
-      </header>`;
-        const now = view.now;
-        const action = now.action
-            ? `<button class="now-action" data-action="${now.action.kind}">${esc(now.action.label)}</button>`
-            : "";
-        // Un compte à rebours ne doit pas être lu à voix haute chaque seconde.
-        const nowLine = `
-      <div class="now" role="status" aria-live="${view.ticking ? "off" : "polite"}">
-        <span class="now-icon">${svg(now.icon)}</span>
-        <span class="now-text">${esc(now.text)}</span>
-        ${action}
-      </div>`;
-        const shown = this._shownNotes(view);
-        const toggle = view.notes.length > 2
-            ? `<li class="notes-toggle"><button data-action="notes" aria-expanded="${this._notesOpen}"
-            ${this._notesOpen ? "" : `aria-label="${esc(t("notes_more_label"))}"`}>${esc(this._notesOpen ? t("notes_less") : t("notes_more", { n: view.notes.length - shown.length }))}</button></li>`
-            : "";
-        const notes = view.notes.length
-            ? `<ul class="notes">${shown.map((n) => `<li class="note">${esc(n)}</li>`).join("")}${toggle}</ul>`
-            : "";
-        if (view.status !== "ok") {
-            return `<div class="card tone-alert">${header}${nowLine}</div>`;
-        }
-        const layout = controlsOf(this._config);
-        const panes = !view.panes.length
-            ? ""
-            : layout === "compact"
-                ? `<div class="panes compact">${view.panes.map((pane) => this._renderChip(pane, t)).join("")}</div>`
-                : layout === "status"
-                    ? `<div class="lines">${view.panes.map((pane) => this._renderLine(pane, t)).join("")}</div>`
-                    : `<div class="panes">${view.panes.map((pane) => this._renderPane(pane, t)).join("")}</div>`;
-        const ambient = view.ambient.length
-            ? `<div class="ambient">${view.ambient
-                .map((item) => `<button class="ambient-item" data-action="more-info" data-entity="${esc(item.entity)}"${item.title ? ` title="${esc(item.title)}"` : ""}>${svg(item.icon)}<b>${esc(item.value)}</b>${item.detail ? `<span>${esc(item.detail)}</span>` : ""}</button>`)
-                .join("")}</div>`
-            : "";
-        return `<div class="card tone-${now.tone}">${header}${nowLine}${notes}${panes}${ambient}</div>`;
-    }
-    _shownNotes(view) {
-        return this._notesOpen ? view.notes : view.notes.slice(0, 2);
-    }
-    _renderPeriod(view) {
-        const t = this._t;
-        const forcedEntity = view.entities.forced_night;
-        const label = view.night ? t("night") : view.evening ? t("evening") : t("day");
-        // Nuit naturelle : rien à basculer. Sinon : forcer ou annuler la nuit.
-        const actionable = !!forcedEntity && (!view.night || view.forcedNight);
-        const title = view.forcedNight ? t("day_now") : view.night ? label : t("night_now");
-        return `<button class="period ${view.night ? "night" : ""} ${view.forcedNight ? "forced" : ""}"
-        data-action="period" ${actionable ? "" : "disabled"} title="${esc(title)}" aria-label="${esc(title)}">
-        ${svg(view.night ? "moon" : "sun")}<span>${esc(label)}</span>
-      </button>`;
-    }
-    /** Bouton Sommeil (Lumina 0.10) : endort ou réveille la pièce. En sommeil, il
-     * remplace la pastille Jour / Nuit : le sommeil suit déjà les réglages de nuit. */
-    _renderSleep(view) {
-        if (!view.entities.sleeping)
-            return "";
-        const t = this._t;
-        const title = view.sleeping ? t("wake_now") : t("sleep_now");
-        return `<button class="period sleep ${view.sleeping ? "sleeping" : ""}" data-action="sleep"
-        aria-pressed="${view.sleeping}" title="${esc(title)}" aria-label="${esc(title)}">
-        ${svg("sleep")}${view.sleeping ? `<span>${esc(t("sleep"))}</span>` : ""}
-      </button>`;
-    }
-    /**
-     * Panneau réduit (option `compact`) : icône pour allumer ou éteindre, valeur
-     * qui ouvre la fiche et, en contrôle manuel, une main pour rendre la main.
-     */
-    _renderChip(pane, t) {
-        const value = pane.value;
-        const setpoint = pane.setpoint ? this._renderSetpoint(pane.setpoint, t) : "";
-        const manual = pane.auto === "manual" && pane.autoEntity
-            ? `<button class="chip-manual" data-action="auto" data-kind="${pane.kind}" title="${esc(`${pane.hint}. ${t("tap_resume")}`)}"
-          aria-label="${esc(`${pane.title} : ${t("pill_manual")}. ${t("tap_resume")}`)}">${svg("hand")}</button>`
-            : "";
-        const style = `--level:${pane.level ?? (pane.on ? 100 : 0)};${pane.spin ? `--spin:${pane.spin.toFixed(2)}s;` : ""}`;
-        return `
-      <section class="pane chip pane-${pane.kind} ${pane.on ? "on" : ""}" ${pane.mode ? `data-mode="${esc(pane.mode)}"` : ""} style="${style}">
-        <button class="pane-icon" data-action="toggle" data-kind="${pane.kind}"
-          aria-pressed="${pane.on}" title="${esc(t("toggle"))}" aria-label="${esc(`${pane.title} : ${t("toggle")}`)}">${svg(paneIcon(pane))}</button>
-        <button class="pane-value" data-action="more-info" data-entity="${esc(pane.entities[0])}"
-          title="${esc(pane.hint)}" aria-label="${esc(`${pane.title} : ${value}`)}">
-          <span class="value">${esc(value)}</span>
-        </button>
-        ${setpoint}
-        ${manual}
-      </section>`;
-    }
-    /** Consigne de la clim : − / +, envoyée après une pause (voir _setpoint). */
-    _renderSetpoint(sp, t) {
-        const language = this._language;
-        return `<div class="stepper setpoint" role="group" aria-label="${esc(t("setpoint"))}">
-        <button data-action="setpoint" data-dir="-1" ${sp.value <= sp.min ? "disabled" : ""}
-          title="${esc(t("setpoint_down"))}" aria-label="${esc(t("setpoint_down"))}">${svg("minus")}</button>
-        <div class="stepper-value ${this._pending.climate !== undefined ? "pending" : ""}">
-          <span>${esc(formatValue(sp.value, sp.step, language))}&nbsp;°C</span>
-        </div>
-        <button data-action="setpoint" data-dir="1" ${sp.value >= sp.max ? "disabled" : ""}
-          title="${esc(t("setpoint_up"))}" aria-label="${esc(t("setpoint_up"))}">${svg("plus")}</button>
-      </div>`;
-    }
-    /** Pastille Auto / Manuel / En pause : met en pause, rend la main ou réactive. */
-    _renderPill(pane, t) {
-        if (!pane.autoEntity)
-            return "";
-        const pillLabel = pane.auto === "auto" ? t("pill_auto") : pane.auto === "manual" ? t("pill_manual") : t("pill_paused");
-        const pillTitle = pane.auto === "manual" ? t("tap_resume") : pane.auto === "paused" ? t("tap_enable") : t("tap_pause");
-        const pillIcon = pane.auto === "auto" ? "auto" : pane.auto === "manual" ? "hand" : "pause";
-        return `<button class="pill pill-${pane.auto}" data-action="auto" data-kind="${pane.kind}" title="${esc(pillTitle)}"
-          aria-label="${esc(`${pane.title} : ${pillLabel}. ${pillTitle}`)}">${svg(pillIcon)}${esc(pillLabel)}</button>`;
-    }
-    /**
-     * Ligne d'état (option `controls: status`) : ce que fait le groupe et ce que
-     * Lumina fera ensuite, sans commande d'appareil. Les autres cartes de la page
-     * commandent lumière, ventilateur et clim ; la pastille garde les gestes
-     * propres à Lumina (pause, rendre la main) et la valeur ouvre la fiche.
-     */
-    _renderLine(pane, t) {
-        const sp = pane.setpoint;
-        const value = sp && pane.on ? `${pane.value} · ${formatValue(sp.value, sp.step, this._language)}\u00a0°C` : pane.value;
-        const style = `--level:${pane.level ?? (pane.on ? 100 : 0)};${pane.spin ? `--spin:${pane.spin.toFixed(2)}s;` : ""}`;
-        return `
-      <section class="pane line pane-${pane.kind} ${pane.on ? "on" : ""}" ${pane.mode ? `data-mode="${esc(pane.mode)}"` : ""} style="${style}">
-        <span class="pane-icon" aria-hidden="true">${svg(paneIcon(pane))}</span>
-        <button class="pane-value" data-action="more-info" data-entity="${esc(pane.entities[0])}">
-          <span class="line-head"><span class="pane-title">${esc(pane.title)}</span><span class="value">${esc(value)}</span></span>
-          <span class="hint">${esc(pane.hint)}</span>
-        </button>
-        ${this._renderPill(pane, t)}
-      </section>`;
-    }
-    _renderPane(pane, t) {
-        const icon = paneIcon(pane);
-        const pill = this._renderPill(pane, t);
-        const level = pane.level ?? (pane.on ? 100 : 0);
-        const slider = pane.setpoint
-            ? this._renderSetpoint(pane.setpoint, t)
-            : pane.level !== null
-                ? `<div class="slider ${pane.level === 0 ? "zero" : ""}" role="slider" tabindex="0"
-              aria-label="${esc(pane.title)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pane.level}" aria-valuetext="${pane.level} %"
-              data-kind="${pane.kind}" style="--value:${pane.level}">
-              <div class="slider-fill"></div><div class="slider-thumb"></div>
-            </div>`
-                : "";
-        const style = `--level:${level};${pane.spin ? `--spin:${pane.spin.toFixed(2)}s;` : ""}`;
-        return `
-      <section class="pane pane-${pane.kind} ${pane.on ? "on" : ""}" ${pane.mode ? `data-mode="${esc(pane.mode)}"` : ""} style="${style}">
-        <div class="pane-top">
-          <button class="pane-icon" data-action="toggle" data-kind="${pane.kind}"
-            aria-pressed="${pane.on}" title="${esc(t("toggle"))}" aria-label="${esc(`${pane.title} : ${t("toggle")}`)}">${svg(icon)}</button>
-          ${pill}
-        </div>
-        <button class="pane-value" data-action="more-info" data-entity="${esc(pane.entities[0])}">
-          <span class="pane-title">${esc(pane.title)}${pane.detail ? ` · ${esc(pane.detail)}` : ""}</span>
-          <span class="value">${esc(pane.value)}</span>
-        </button>
-        ${slider}
-        <div class="hint">${esc(pane.hint)}</div>
-      </section>`;
-    }
-    _renderSettings(view, tabs) {
-        const language = this._language;
-        const t = this._t;
-        const current = tabs.find((tab) => tab.id === this._tab) ?? tabs[0];
-        this._tab = current.id;
-        const nav = `<div class="tabs" role="tablist">${tabs
-            .map((tab) => `<button class="tab" role="tab" id="tab-${tab.id}" data-action="tab" data-tab="${tab.id}"
-            aria-selected="${tab.id === current.id}" aria-controls="tabpanel" tabindex="${tab.id === current.id ? 0 : -1}"
-            title="${esc(tab.label)}" aria-label="${esc(tab.label)}">${svg(tab.icon)}<span>${esc(tab.label)}</span></button>`)
-            .join("")}</div>`;
-        const rows = current.rows.map((row) => this._renderRow(row, language, t)).join("");
-        return `
-      <div class="card tone-calm">
-        <header class="head">
-          <button class="icon-btn" data-action="close" title="${esc(t("back"))}" aria-label="${esc(t("back"))}">${svg("back")}</button>
-          <div class="name">${esc(t("settings"))}<span class="subtitle">${esc(view.name)}</span></div>
-        </header>
-        ${nav}
-        <div class="rows" role="tabpanel" id="tabpanel" aria-labelledby="tab-${current.id}">${rows}</div>
-      </div>`;
-    }
-    _renderRow(row, language, t) {
-        const state = this._state(row.entity);
-        const help = (state && row.optionHelp?.[state.state]) ?? row.help;
-        const text = `<div class="row-text"><div class="row-label">${esc(row.label)}</div>${help ? `<div class="row-help">${esc(help)}</div>` : ""}</div>`;
-        // Juste après un redémarrage de Lumina, un réglage peut être inconnu
-        if (!state || state.state === "unavailable" || state.state === "unknown") {
-            return `<div class="row">${text}<span class="hint">—</span></div>`;
-        }
-        if (row.kind === "switch") {
-            const on = state.state === "on";
-            return `<div class="row">${text}<button class="switch" role="switch" aria-checked="${on}"
-        data-action="switch" data-entity="${esc(row.entity)}" aria-label="${esc(row.label)}"></button></div>`;
-        }
-        if (row.kind === "time") {
-            const value = state.state.slice(0, 5);
-            return `<div class="row">${text}<input class="time-input" type="time" value="${esc(value)}"
-        data-action="time" data-entity="${esc(row.entity)}" aria-label="${esc(row.label)}"></div>`;
-        }
-        if (row.kind === "select") {
-            const options = state.attributes.options ?? [];
-            const buttons = options
-                .map((option) => {
-                const label = row.options?.[option] ?? option;
-                return `<button data-action="select" data-entity="${esc(row.entity)}" data-option="${esc(option)}"
-            aria-pressed="${state.state === option}">${esc(label)}</button>`;
-            })
-                .join("");
-            return `<div class="row stacked">${text}<div class="segmented" role="group" aria-label="${esc(row.label)}">${buttons}</div></div>`;
-        }
-        // Réglage numérique
-        const { min, max, step } = numberRange(state);
-        const pending = this._numbers.get(row.entity);
-        const value = pending ?? Number(state.state);
-        const unit = state.attributes.unit_of_measurement;
-        // Durée lisible en gros, valeur brute en infobulle
-        const duration = formatDuration(value, unit, t);
-        const raw = `${formatValue(value, step, language)}${unit ? ` ${unit}` : ""}`;
-        return `<div class="row">${text}
-      <div class="stepper" role="group" aria-label="${esc(row.label)}">
-        <button data-action="step" data-dir="-1" data-entity="${esc(row.entity)}" ${value <= min ? "disabled" : ""}
-          aria-label="${esc(t("step_down", { name: row.label }))}">${svg("minus")}</button>
-        <button class="stepper-value ${pending !== undefined ? "pending" : ""}" data-action="more-info" data-entity="${esc(row.entity)}"
-          ${duration ? `title="${esc(raw)}"` : ""} aria-label="${esc(`${row.label} : ${duration ?? raw}`)}">
-          <span>${esc(duration ?? raw).replace(/ /g, "&nbsp;")}</span>
-        </button>
-        <button data-action="step" data-dir="1" data-entity="${esc(row.entity)}" ${value >= max ? "disabled" : ""}
-          aria-label="${esc(t("step_up", { name: row.label }))}">${svg("plus")}</button>
-      </div></div>`;
     }
     // --- Comptes à rebours ------------------------------------------------------
     _startTick() {
@@ -2648,7 +2793,7 @@ class LuminaCard extends BaseElement {
             return false;
         const text = this._root.querySelector(".now-text");
         const notes = this._root.querySelectorAll(".notes li.note");
-        const shown = this._shownNotes(view);
+        const shown = shownNotes(view, this._notesOpen);
         if (!text || notes.length !== shown.length)
             return false;
         if (text.textContent !== view.now.text)
@@ -2826,31 +2971,24 @@ class LuminaCard extends BaseElement {
         const state = this._state(entityId);
         if (!state)
             return;
-        const { min, max, step } = numberRange(state);
         const current = this._numbers.get(entityId) ?? Number(state.state);
-        const unit = state.attributes.unit_of_measurement;
-        const increment = unit === "s" || unit === "min" ? durationStep(current, step, min, max, unit) : smartStep(current, step, min, max);
-        // Arrondi au multiple de l'incrément, pour rester sur des valeurs rondes
-        let next = direction > 0
-            ? Math.floor(current / increment + 1e-9) * increment + increment
-            : Math.ceil(current / increment - 1e-9) * increment - increment;
-        next = Math.min(max, Math.max(min, Number(next.toFixed(6))));
+        const next = nextValue(current, direction, numberRange(state), state.attributes.unit_of_measurement);
         this._numbers.set(entityId, next);
         this._draw();
-        window.clearTimeout(this._numberTimers.get(entityId));
-        this._numberTimers.set(entityId, window.setTimeout(async () => {
-            const value = this._numbers.get(entityId);
-            if (value === undefined)
-                return;
-            await this._call("number", "set_value", { entity_id: entityId, value });
-            // Laisse le temps à Home Assistant de renvoyer le nouvel état
-            window.setTimeout(() => {
-                if (this._numbers.get(entityId) === value) {
-                    this._numbers.delete(entityId);
-                    this._forceRender();
-                }
-            }, NUMBER_ECHO_MS);
-        }, SEND_DELAY_MS));
+        this._timers.start(`number:${entityId}`, SEND_DELAY_MS, () => void this._sendNumber(entityId));
+    }
+    async _sendNumber(entityId) {
+        const value = this._numbers.get(entityId);
+        if (value === undefined)
+            return;
+        await this._call("number", "set_value", { entity_id: entityId, value });
+        // Laisse le temps à Home Assistant de renvoyer le nouvel état
+        window.setTimeout(() => {
+            if (this._numbers.get(entityId) === value) {
+                this._numbers.delete(entityId);
+                this._forceRender();
+            }
+        }, NUMBER_ECHO_MS);
     }
     /** Consigne de la clim : affichée tout de suite, envoyée après une pause. */
     _setpoint(direction) {
@@ -2861,15 +2999,15 @@ class LuminaCard extends BaseElement {
         const next = Math.min(sp.max, Math.max(sp.min, Number((sp.value + direction * sp.step).toFixed(2))));
         this._pending.climate = next;
         this._forceRender();
-        window.clearTimeout(this._setpointTimer);
-        window.clearTimeout(this._pendingTimers.climate);
-        this._setpointTimer = window.setTimeout(async () => {
-            // Seules les clims en marche reçoivent la consigne
-            const ids = pane.entities.filter((id) => isClimateOn(this._state(id)));
-            if (ids.length)
-                await this._call("climate", "set_temperature", { entity_id: ids, temperature: next });
-            this._releasePendingLater("climate");
-        }, SEND_DELAY_MS);
+        this._timers.cancel("hold:climate");
+        this._timers.start("send:climate", SEND_DELAY_MS, () => void this._sendSetpoint(pane.entities, next));
+    }
+    async _sendSetpoint(entities, temperature) {
+        // Seules les clims en marche reçoivent la consigne
+        const ids = entities.filter((id) => isClimateOn(this._state(id)));
+        if (ids.length)
+            await this._call("climate", "set_temperature", { entity_id: ids, temperature });
+        this._releasePendingLater("climate");
     }
     // --- Curseurs ---------------------------------------------------------------
     _onPointerDown(event) {
@@ -2925,34 +3063,16 @@ class LuminaCard extends BaseElement {
         const kind = slider.dataset.kind;
         const pane = this._pane(kind);
         const current = this._pending[kind] ?? pane?.level ?? 0;
-        const step = pane?.step ?? 1;
-        const small = Math.max(5, step);
-        const big = Math.max(20, step);
-        const delta = {
-            ArrowRight: small,
-            ArrowUp: small,
-            ArrowLeft: -small,
-            ArrowDown: -small,
-            PageUp: big,
-            PageDown: -big,
-        }[event.key];
-        let value;
-        if (delta !== undefined)
-            value = snap(Math.min(100, Math.max(0, current + delta)), step);
-        else if (event.key === "Home")
-            value = 0;
-        else if (event.key === "End")
-            value = 100;
+        const value = sliderKeyValue(event.key, current, pane?.step ?? 1);
         if (value === undefined)
             return;
         event.preventDefault();
         // Valeur affichée tout de suite, envoyée après une pause : une touche
         // maintenue n'envoie qu'un appel
         this._pending[kind] = value;
-        window.clearTimeout(this._pendingTimers[kind]);
+        this._timers.cancel(`hold:${kind}`);
         this._forceRender();
-        window.clearTimeout(this._sliderTimers[kind]);
-        this._sliderTimers[kind] = window.setTimeout(() => this._commit(kind), SEND_DELAY_MS);
+        this._timers.start(`send:${kind}`, SEND_DELAY_MS, () => this._commit(kind));
     }
     /** Onglets des réglages : flèches, Origine et Fin passent d'un onglet à l'autre. */
     _onTabKey(event, tab) {
@@ -2970,40 +3090,22 @@ class LuminaCard extends BaseElement {
     _commit(kind) {
         const value = this._pending[kind];
         this._dragging = undefined;
-        window.clearTimeout(this._sliderTimers[kind]);
+        this._timers.cancel(`send:${kind}`);
         const pane = this._pane(kind);
         if (value === undefined || !pane)
             return;
-        if (kind === "lights") {
-            const lights = pane.entities.filter((e) => e.startsWith("light."));
-            const others = pane.entities.filter((e) => !e.startsWith("light."));
-            if (value === 0)
-                void this._call("homeassistant", "turn_off", { entity_id: pane.entities });
-            else {
-                if (lights.length)
-                    void this._call("light", "turn_on", { entity_id: lights, brightness_pct: value });
-                if (others.length)
-                    void this._call("homeassistant", "turn_on", { entity_id: others });
-            }
-        }
-        else {
-            const fans = pane.entities.filter((e) => e.startsWith("fan."));
-            const others = pane.entities.filter((e) => !e.startsWith("fan."));
-            if (fans.length)
-                void this._call("fan", "set_percentage", { entity_id: fans, percentage: value });
-            if (others.length)
-                void this._call("homeassistant", value === 0 ? "turn_off" : "turn_on", { entity_id: others });
+        for (const { domain, service, data } of levelCalls(kind, pane.entities, value)) {
+            void this._call(domain, service, data);
         }
         this._releasePendingLater(kind);
         this._forceRender();
     }
     /** Retire la valeur en attente après PENDING_HOLD_MS, le temps que l'état revienne. */
     _releasePendingLater(kind) {
-        window.clearTimeout(this._pendingTimers[kind]);
-        this._pendingTimers[kind] = window.setTimeout(() => {
+        this._timers.start(`hold:${kind}`, PENDING_HOLD_MS, () => {
             delete this._pending[kind];
             this._forceRender();
-        }, PENDING_HOLD_MS);
+        });
     }
 }
 
@@ -3011,6 +3113,9 @@ class LuminaCard extends BaseElement {
 // Éditeur visuel de la carte (Modifier le tableau de bord → carte Lumina).
 // Utilise le formulaire natif de Home Assistant (ha-form) quand il est
 // disponible, sinon une liste simple des pièces Lumina.
+
+
+
 
 
 class LuminaCardEditor extends BaseElement {
