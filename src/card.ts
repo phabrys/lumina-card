@@ -61,6 +61,8 @@ export class LuminaCard extends BaseElement {
   constructor() {
     super();
     this._root = this.attachShadow({ mode: "open" });
+    // Posés une fois : un redessin ne remplace que <ha-card> (voir _draw)
+    this._root.innerHTML = `<style>${STYLES}</style>`;
     this._root.addEventListener("click", (event) => this._onClick(event));
     this._root.addEventListener("focusout", (event) => this._onFocusOut(event));
     this._root.addEventListener("pointerdown", (event) => this._onPointerDown(event as PointerEvent));
@@ -113,9 +115,15 @@ export class LuminaCard extends BaseElement {
    * Seul le compte à rebours s'arrête : un réglage, une consigne ou un curseur
    * touchés juste avant de quitter le tableau de bord partent quand même, après
    * leur pause habituelle. Les redessins qui suivent sont ignorés (_render).
+   * Un glisser que le doigt n'a pas terminé est abandonné : son lâcher
+   * n'arrivera plus, et la carte attendrait sans fin pour se redessiner.
    */
   disconnectedCallback(): void {
     this._stopTick();
+    if (this._dragging) {
+      delete this._pending[this._dragging.kind];
+      this._dragging = undefined;
+    }
   }
 
   // --- Rendu ----------------------------------------------------------------
@@ -219,7 +227,10 @@ export class LuminaCard extends BaseElement {
 
     const focused = this._root.activeElement as HTMLElement | null;
     const selector = focusSelector(focused);
-    this._root.innerHTML = `<style>${STYLES}</style><ha-card>${body}</ha-card>`;
+    const content = document.createElement("template");
+    content.innerHTML = `<ha-card>${body}</ha-card>`;
+    this._root.querySelector("ha-card")?.remove();
+    this._root.append(content.content);
     if (selector) restoreFocus(this._root, selector, focused!.dataset.action);
     this._drawnKey = this._settingsOpen ? undefined : tickKey(view);
     if (view.ticking) this._startTick();

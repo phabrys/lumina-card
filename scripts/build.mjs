@@ -1,9 +1,11 @@
-// Compile les sources TypeScript puis les assemble en un seul module,
+// Compile les sources TypeScript, les assemble puis les compacte en un seul module,
 // dist/lumina-card.js, sans dépendance : c'est le fichier que charge HACS.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { transformSync } from "esbuild";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
@@ -67,19 +69,23 @@ const parts = ORDER.map((name) => {
   return `// --- ${name}.ts ---\n${code}`;
 });
 
-const bundle = `/*! Lumina Card ${version} — https://github.com/phabrys/lumina-card — MIT
+const banner = `/*! Lumina Card ${version} — https://github.com/phabrys/lumina-card — MIT
  * Icônes : Material Design Icons (Apache 2.0). Fichier généré, ne pas modifier :
  * les sources sont dans src/. */
-${parts.join("\n\n")}
 `;
+const bundle = parts.join("\n\n");
 
 for (const leftover of [/^\s*import\s.+from\s/m, /^\s*export\s/m]) {
   if (leftover.test(bundle)) throw new Error(`Assemblage incomplet : ${leftover}`);
 }
 
+// 3. Compactage. La version d'esbuild est fixée dans package.json : la CI doit
+// retrouver le même fichier, octet pour octet
+const { code } = transformSync(bundle, { minify: true, format: "esm", target: "es2022", charset: "utf8" });
+
 mkdirSync(join(root, "dist"), { recursive: true });
 const out = join(root, "dist", "lumina-card.js");
-writeFileSync(out, bundle);
+writeFileSync(out, banner + code);
 // Vérifie que le module est syntaxiquement valide (noms en double, etc.)
 execFileSync(process.execPath, ["--check", out], { stdio: "inherit" });
-console.log(`dist/lumina-card.js ${version} (${(bundle.length / 1024).toFixed(1)} Kio)`);
+console.log(`dist/lumina-card.js ${version} (${(Buffer.byteLength(banner + code) / 1024).toFixed(1)} Kio)`);
