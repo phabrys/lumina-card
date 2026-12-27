@@ -1,6 +1,6 @@
 # Changelog
 
-## À venir
+## 0.13.0 — 2026-12-27
 
 - Température ou humidité indisponible : une note le signale, avec la date de début de la panne à partir de Lumina 0.21. Le panneau du ventilateur n'annonce plus un seuil que Lumina ne peut pas suivre.
 - Un groupe en pause a son bouton **Réactiver** à côté de sa note, toujours visible, même quand les autres groupes restent gérés.
