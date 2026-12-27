@@ -1,6 +1,6 @@
 # Changelog
 
-## À venir
+## 0.12.2 — 2026-12-27
 
 - Quitter la page pendant qu'on fait glisser un curseur ne fige plus la carte au retour ; le réglage non terminé est abandonné.
 - Fichier de la carte compacté, environ un tiers plus léger, et styles chargés une seule fois au lieu d'être relus à chaque redessin.
