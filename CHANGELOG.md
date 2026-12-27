@@ -1,9 +1,9 @@
 # Changelog
 
-## Non publié
+## 0.12.1 — 2026-12-27
 
 - Code réorganisé, sans changement visible : `model.ts` et `card.ts` découpés en modules à un seul rôle (pièce, vue, panneaux, réglages, rendu, envois différés…).
-- L'écart sous le seuil auquel les ventilateurs s'arrêtent est lu dans Lumina (attribut `temperature_hysteresis`) ; avec une version plus ancienne, la carte garde 1 °C.
+- L'écart sous le seuil auquel les ventilateurs s'arrêtent est lu dans Lumina (attribut `temperature_hysteresis`, Lumina 0.20.2) ; avec une version plus ancienne, la carte garde 1 °C.
 
 ## 0.12.0 — 2026-12-12
 
