@@ -1,5 +1,10 @@
 # Changelog
 
+## Non publié
+
+- Code réorganisé, sans changement visible : `model.ts` et `card.ts` découpés en modules à un seul rôle (pièce, vue, panneaux, réglages, rendu, envois différés…).
+- L'écart sous le seuil auquel les ventilateurs s'arrêtent est lu dans Lumina (attribut `temperature_hysteresis`) ; avec une version plus ancienne, la carte garde 1 °C.
+
 ## 0.12.0 — 2026-12-12
 
 - Nouvel affichage **État seulement** (`controls: status`), aussi dans l'éditeur : une ligne par groupe avec sa valeur, ce que Lumina fera ensuite et la pastille Auto / Manuel, sans interrupteur, curseur ni consigne. Pour une page où d'autres cartes commandent déjà lumière, ventilateur et clim. La clim y indique son mode et sa consigne (« Froid · 24,0 °C »), et la carte fait environ moitié moins haut.

@@ -1,37 +1,21 @@
-// Élément <lumina-card> : rendu et interactions. La logique d'affichage
-// (quoi montrer, quand) vit dans model.ts ; ce fichier ne fait que dessiner
-// et transmettre les gestes à Home Assistant.
+// Élément <lumina-card> : cycle de vie et gestes. Quoi montrer est décidé dans
+// view.ts, le HTML est produit par render.ts et render-settings.ts ; ce fichier
+// garde l'état de la carte et transmet les gestes à Home Assistant.
 
-import { BaseElement, esc } from "./dom.js";
-import type { Translate } from "./i18n.js";
-import { ICONS, type IconName } from "./icons.js";
-import {
-  buildView,
-  controlsOf,
-  deviceOf,
-  formatDuration,
-  formatNumber,
-  isClimateOn,
-  languageOf,
-  numberRange,
-  PAUSED_NOTE,
-  resolveRoom,
-  roomStateEntities,
-  settingTabs,
-  translator,
-  type CardConfig,
-  type Hass,
-  type HassEntity,
-  type Pane,
-  type PaneKind,
-  type Pending,
-  type RoomStateAttributes,
-  type RoomView,
-  type SettingRow,
-  type SettingTab,
-  type Setpoint,
-  validateConfig,
-} from "./model.js";
+import { BaseElement } from "./dom.js";
+import { translator, type Translate } from "./i18n.js";
+import { levelCalls } from "./actions.js";
+import { controlsOf, validateConfig, type CardConfig } from "./config.js";
+import { focusSelector, restoreFocus } from "./focus.js";
+import { isClimateOn, languageOf, numberRange, type Hass, type HassEntity } from "./hass.js";
+import { renderSettings } from "./render-settings.js";
+import { renderMain, shownNotes, type RenderContext } from "./render.js";
+import { deviceOf, resolveRoom, roomStateEntities, type RoomStateAttributes } from "./room.js";
+import { settingTabs, type SettingTab } from "./settings.js";
+import { nextValue, sliderKeyValue, snap } from "./steps.js";
+import { KeyedTimers } from "./timers.js";
+import type { Pane, Pending, RoomView } from "./view-types.js";
+import { buildView, PAUSED_NOTE, tickKey } from "./view.js";
 import { STYLES } from "./styles.js";
 
 /** Pause après un appui sur − / + avant d'envoyer la valeur : les appuis rapides sont regroupés. */
@@ -45,64 +29,6 @@ const UNDO_NOTICE_MS = 8000;
 /** Rafraîchissement des comptes à rebours. */
 const TICK_MS = 1000;
 
-function svg(name: IconName): string {
-  return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
-}
-
-/**
- * Pas « confortable » pour un réglage : ~10 % de la valeur, sans dépasser
- * 1/40 de la plage, arrondi à 1, 2 ou 5 × 10ⁿ et au pas de l'entité.
- */
-export function smartStep(value: number, step: number, min: number, max: number): number {
-  const target = Math.max(step, Math.min(Math.abs(value) * 0.1, (max - min) / 40));
-  const magnitude = 10 ** Math.floor(Math.log10(target));
-  const nice = [1, 2, 5, 10].map((m) => m * magnitude).find((n) => n >= target) ?? target;
-  return Math.max(step, Math.round(nice / step) * step);
-}
-
-/** Pas des durées, ronds à l'horloge : 30 s, 5 min, 15 min… (en secondes). */
-const DURATION_STEPS = [1, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
-
-/**
- * Pas d'un réglage en secondes ou en minutes : comme smartStep, mais pris
- * parmi des durées rondes, pour que la valeur se lise bien (« 2 min 30 s »).
- */
-export function durationStep(value: number, step: number, min: number, max: number, unit: "s" | "min"): number {
-  const scale = unit === "min" ? 60 : 1;
-  const target = Math.max(step, Math.min(Math.abs(value) * 0.1, (max - min) / 40)) * scale;
-  const nice = DURATION_STEPS.find((n) => n >= target && (n / scale) % step === 0);
-  return nice !== undefined ? nice / scale : smartStep(value, step, min, max);
-}
-
-/** Arrondit au palier le plus proche ; 0 et 100 restent atteignables. */
-export function snap(value: number, step: number): number {
-  if (value >= 100 - step / 2) return 100;
-  return Math.min(100, Math.max(0, Math.round(Math.round(value / step) * step)));
-}
-
-function formatValue(value: number, step: number, language: string): string {
-  const digits = step < 1 ? Math.min(2, String(step).split(".")[1]?.length ?? 1) : 0;
-  return formatNumber(value, language, digits, digits);
-}
-
-/**
- * Sélecteur qui retrouve un élément après un redessin, par ses attributs data-*
- * et son rôle : le focus du clavier ne se perd pas à chaque mise à jour.
- */
-function focusSelector(element: Element | null): string | undefined {
-  if (!element?.attributes) return undefined;
-  const attrs = [...element.attributes]
-    .filter((attr) => attr.name.startsWith("data-") || attr.name === "role")
-    .map((attr) => `[${attr.name}="${CSS.escape(attr.value)}"]`);
-  return attrs.length ? element.tagName.toLowerCase() + attrs.join("") : undefined;
-}
-
-/** Après ouverture ou fermeture des réglages, le focus passe au bouton qui fait l'inverse. */
-const FOCUS_FALLBACK: Record<string, string> = {
-  settings: '[data-action="close"]',
-  close: '[data-action="settings"]',
-};
-
 /** Onglets des réglages : position de l'onglet atteint par chaque touche. */
 const TAB_KEYS: Partial<Record<string, (index: number, count: number) => number>> = {
   ArrowRight: (index, count) => (index + 1) % count,
@@ -110,25 +36,6 @@ const TAB_KEYS: Partial<Record<string, (index: number, count: number) => number>
   Home: () => 0,
   End: (_, count) => count - 1,
 };
-
-const PANE_ICONS: Record<PaneKind, [IconName, IconName]> = {
-  lights: ["lightbulb", "lightbulbOff"],
-  fans: ["fan", "fanOff"],
-  climate: ["climate", "climateOff"],
-};
-
-function paneIcon(pane: Pane): IconName {
-  return PANE_ICONS[pane.kind][pane.on ? 0 : 1];
-}
-
-/**
- * Tout ce qui est affiché sauf les textes de la phrase et des notes, où vivent
- * les comptes à rebours : si cette clé ne change pas d'une seconde à l'autre,
- * il suffit de mettre ces textes à jour.
- */
-export function tickKey(view: RoomView): string {
-  return JSON.stringify({ ...view, now: { ...view.now, text: "" }, notes: view.notes.length });
-}
 
 export class LuminaCard extends BaseElement {
   private _config?: CardConfig;
@@ -140,16 +47,13 @@ export class LuminaCard extends BaseElement {
   private _notesOpen = false;
   private _tab: SettingTab["id"] | undefined;
   private _pending: Pending = {};
-  private _pendingTimers: Partial<Record<keyof Pending, number>> = {};
   private _numbers = new Map<string, number>();
-  private _numberTimers = new Map<string, number>();
+  /** Envois différés et valeurs affichées en attendant la réponse. */
+  private _timers = new KeyedTimers();
   private _tick?: number;
   /** Ce qui est affiché, hors textes des comptes à rebours (voir tickKey). */
   private _drawnKey?: string;
   private _dragging?: { kind: "lights" | "fans"; slider: HTMLElement };
-  private _setpointTimer?: number;
-  /** Envoi différé de la valeur d'un curseur réglé au clavier. */
-  private _sliderTimers: Partial<Record<"lights" | "fans", number>> = {};
   /** Redessin retenu pendant la saisie d'une heure, à faire une fois le champ quitté. */
   private _stale = false;
   private _root: ShadowRoot;
@@ -282,15 +186,30 @@ export class LuminaCard extends BaseElement {
     return focused?.matches?.("input") ? focused : undefined;
   }
 
+  private _renderContext(): RenderContext {
+    return {
+      config: this._config!,
+      language: this._language,
+      t: this._t,
+      notesOpen: this._notesOpen,
+      pending: this._pending,
+      numbers: this._numbers,
+      state: (entityId) => this._state(entityId),
+    };
+  }
+
   private _draw(): void {
     const view = this._view!;
     const t = this._t;
     const tabs = settingTabs(view.entities, t);
     const hasSettings = tabs.length > 0 && !this._config!.hide_settings;
-    const body =
-      this._settingsOpen && hasSettings && view.status === "ok"
-        ? this._renderSettings(view, tabs)
-        : this._renderMain(view, hasSettings);
+    const ctx = this._renderContext();
+    let body: string;
+    if (this._settingsOpen && hasSettings && view.status === "ok") {
+      const current = tabs.find((tab) => tab.id === this._tab) ?? tabs[0];
+      this._tab = current.id;
+      body = renderSettings(ctx, view, tabs, current);
+    } else body = renderMain(ctx, view, hasSettings);
 
     // Geste pendant une saisie : Safari ne donne pas le focus au bouton touché,
     // le champ est encore actif. L'heure tapée part avant qu'il soit remplacé.
@@ -301,305 +220,10 @@ export class LuminaCard extends BaseElement {
     const focused = this._root.activeElement as HTMLElement | null;
     const selector = focusSelector(focused);
     this._root.innerHTML = `<style>${STYLES}</style><ha-card>${body}</ha-card>`;
-    if (selector) this._restoreFocus(selector, focused!.dataset.action);
+    if (selector) restoreFocus(this._root, selector, focused!.dataset.action);
     this._drawnKey = this._settingsOpen ? undefined : tickKey(view);
     if (view.ticking) this._startTick();
     else this._stopTick();
-  }
-
-  private _restoreFocus(selector: string, action: string | undefined): void {
-    let target = this._root.querySelector<HTMLElement>(selector);
-    if (!target && action && FOCUS_FALLBACK[action])
-      target = this._root.querySelector<HTMLElement>(FOCUS_FALLBACK[action]);
-    // Bouton − / + désactivé en butée : le focus reste dans le même réglage
-    if (target && (target as HTMLButtonElement).disabled) {
-      target = target.parentElement?.querySelector<HTMLElement>("button:not(:disabled)") ?? null;
-    }
-    target?.focus({ preventScroll: true });
-  }
-
-  private _renderMain(view: RoomView, hasSettings: boolean): string {
-    const t = this._t;
-    // Sans nom (option hide_name), l'en-tête ne garde que ses commandes :
-    // pastilles à gauche, roue dentée à droite, et disparaît s'il n'en reste aucune.
-    const hideName = Boolean(this._config!.hide_name);
-    const controls = `${view.status === "ok" ? (view.sleeping ? "" : this._renderPeriod(view)) + this._renderSleep(view) : ""}${
-      hasSettings && view.status === "ok"
-        ? `<button class="icon-btn settings" data-action="settings" title="${esc(t("settings"))}" aria-label="${esc(t("settings"))}">${svg("cog")}</button>`
-        : ""
-    }`;
-    const header =
-      hideName && !controls
-        ? ""
-        : `
-      <header class="head${hideName ? " no-name" : ""}">
-        ${hideName ? "" : `<div class="name">${esc(view.name)}</div>`}
-        ${controls}
-      </header>`;
-
-    const now = view.now;
-    const action = now.action
-      ? `<button class="now-action" data-action="${now.action.kind}">${esc(now.action.label)}</button>`
-      : "";
-    // Un compte à rebours ne doit pas être lu à voix haute chaque seconde.
-    const nowLine = `
-      <div class="now" role="status" aria-live="${view.ticking ? "off" : "polite"}">
-        <span class="now-icon">${svg(now.icon)}</span>
-        <span class="now-text">${esc(now.text)}</span>
-        ${action}
-      </div>`;
-    const shown = this._shownNotes(view);
-    const toggle =
-      view.notes.length > 2
-        ? `<li class="notes-toggle"><button data-action="notes" aria-expanded="${this._notesOpen}"
-            ${this._notesOpen ? "" : `aria-label="${esc(t("notes_more_label"))}"`}>${esc(
-              this._notesOpen ? t("notes_less") : t("notes_more", { n: view.notes.length - shown.length }),
-            )}</button></li>`
-        : "";
-    const notes = view.notes.length
-      ? `<ul class="notes">${shown.map((n) => `<li class="note">${esc(n)}</li>`).join("")}${toggle}</ul>`
-      : "";
-
-    if (view.status !== "ok") {
-      return `<div class="card tone-alert">${header}${nowLine}</div>`;
-    }
-
-    const layout = controlsOf(this._config!);
-    const panes = !view.panes.length
-      ? ""
-      : layout === "compact"
-        ? `<div class="panes compact">${view.panes.map((pane) => this._renderChip(pane, t)).join("")}</div>`
-        : layout === "status"
-          ? `<div class="lines">${view.panes.map((pane) => this._renderLine(pane, t)).join("")}</div>`
-          : `<div class="panes">${view.panes.map((pane) => this._renderPane(pane, t)).join("")}</div>`;
-    const ambient = view.ambient.length
-      ? `<div class="ambient">${view.ambient
-          .map(
-            (item) =>
-              `<button class="ambient-item" data-action="more-info" data-entity="${esc(item.entity)}"${
-                item.title ? ` title="${esc(item.title)}"` : ""
-              }>${svg(item.icon)}<b>${esc(item.value)}</b>${item.detail ? `<span>${esc(item.detail)}</span>` : ""}</button>`,
-          )
-          .join("")}</div>`
-      : "";
-
-    return `<div class="card tone-${now.tone}">${header}${nowLine}${notes}${panes}${ambient}</div>`;
-  }
-
-  private _shownNotes(view: RoomView): string[] {
-    return this._notesOpen ? view.notes : view.notes.slice(0, 2);
-  }
-
-  private _renderPeriod(view: RoomView): string {
-    const t = this._t;
-    const forcedEntity = view.entities.forced_night;
-    const label = view.night ? t("night") : view.evening ? t("evening") : t("day");
-    // Nuit naturelle : rien à basculer. Sinon : forcer ou annuler la nuit.
-    const actionable = !!forcedEntity && (!view.night || view.forcedNight);
-    const title = view.forcedNight ? t("day_now") : view.night ? label : t("night_now");
-    return `<button class="period ${view.night ? "night" : ""} ${view.forcedNight ? "forced" : ""}"
-        data-action="period" ${actionable ? "" : "disabled"} title="${esc(title)}" aria-label="${esc(title)}">
-        ${svg(view.night ? "moon" : "sun")}<span>${esc(label)}</span>
-      </button>`;
-  }
-
-  /** Bouton Sommeil (Lumina 0.10) : endort ou réveille la pièce. En sommeil, il
-   * remplace la pastille Jour / Nuit : le sommeil suit déjà les réglages de nuit. */
-  private _renderSleep(view: RoomView): string {
-    if (!view.entities.sleeping) return "";
-    const t = this._t;
-    const title = view.sleeping ? t("wake_now") : t("sleep_now");
-    return `<button class="period sleep ${view.sleeping ? "sleeping" : ""}" data-action="sleep"
-        aria-pressed="${view.sleeping}" title="${esc(title)}" aria-label="${esc(title)}">
-        ${svg("sleep")}${view.sleeping ? `<span>${esc(t("sleep"))}</span>` : ""}
-      </button>`;
-  }
-
-  /**
-   * Panneau réduit (option `compact`) : icône pour allumer ou éteindre, valeur
-   * qui ouvre la fiche et, en contrôle manuel, une main pour rendre la main.
-   */
-  private _renderChip(pane: Pane, t: Translate): string {
-    const value = pane.value;
-    const setpoint = pane.setpoint ? this._renderSetpoint(pane.setpoint, t) : "";
-    const manual =
-      pane.auto === "manual" && pane.autoEntity
-        ? `<button class="chip-manual" data-action="auto" data-kind="${pane.kind}" title="${esc(`${pane.hint}. ${t("tap_resume")}`)}"
-          aria-label="${esc(`${pane.title} : ${t("pill_manual")}. ${t("tap_resume")}`)}">${svg("hand")}</button>`
-        : "";
-    const style = `--level:${pane.level ?? (pane.on ? 100 : 0)};${pane.spin ? `--spin:${pane.spin.toFixed(2)}s;` : ""}`;
-    return `
-      <section class="pane chip pane-${pane.kind} ${pane.on ? "on" : ""}" ${pane.mode ? `data-mode="${esc(pane.mode)}"` : ""} style="${style}">
-        <button class="pane-icon" data-action="toggle" data-kind="${pane.kind}"
-          aria-pressed="${pane.on}" title="${esc(t("toggle"))}" aria-label="${esc(`${pane.title} : ${t("toggle")}`)}">${svg(paneIcon(pane))}</button>
-        <button class="pane-value" data-action="more-info" data-entity="${esc(pane.entities[0])}"
-          title="${esc(pane.hint)}" aria-label="${esc(`${pane.title} : ${value}`)}">
-          <span class="value">${esc(value)}</span>
-        </button>
-        ${setpoint}
-        ${manual}
-      </section>`;
-  }
-
-  /** Consigne de la clim : − / +, envoyée après une pause (voir _setpoint). */
-  private _renderSetpoint(sp: Setpoint, t: Translate): string {
-    const language = this._language;
-    return `<div class="stepper setpoint" role="group" aria-label="${esc(t("setpoint"))}">
-        <button data-action="setpoint" data-dir="-1" ${sp.value <= sp.min ? "disabled" : ""}
-          title="${esc(t("setpoint_down"))}" aria-label="${esc(t("setpoint_down"))}">${svg("minus")}</button>
-        <div class="stepper-value ${this._pending.climate !== undefined ? "pending" : ""}">
-          <span>${esc(formatValue(sp.value, sp.step, language))}&nbsp;°C</span>
-        </div>
-        <button data-action="setpoint" data-dir="1" ${sp.value >= sp.max ? "disabled" : ""}
-          title="${esc(t("setpoint_up"))}" aria-label="${esc(t("setpoint_up"))}">${svg("plus")}</button>
-      </div>`;
-  }
-
-  /** Pastille Auto / Manuel / En pause : met en pause, rend la main ou réactive. */
-  private _renderPill(pane: Pane, t: Translate): string {
-    if (!pane.autoEntity) return "";
-    const pillLabel =
-      pane.auto === "auto" ? t("pill_auto") : pane.auto === "manual" ? t("pill_manual") : t("pill_paused");
-    const pillTitle =
-      pane.auto === "manual" ? t("tap_resume") : pane.auto === "paused" ? t("tap_enable") : t("tap_pause");
-    const pillIcon: IconName = pane.auto === "auto" ? "auto" : pane.auto === "manual" ? "hand" : "pause";
-    return `<button class="pill pill-${pane.auto}" data-action="auto" data-kind="${pane.kind}" title="${esc(pillTitle)}"
-          aria-label="${esc(`${pane.title} : ${pillLabel}. ${pillTitle}`)}">${svg(pillIcon)}${esc(pillLabel)}</button>`;
-  }
-
-  /**
-   * Ligne d'état (option `controls: status`) : ce que fait le groupe et ce que
-   * Lumina fera ensuite, sans commande d'appareil. Les autres cartes de la page
-   * commandent lumière, ventilateur et clim ; la pastille garde les gestes
-   * propres à Lumina (pause, rendre la main) et la valeur ouvre la fiche.
-   */
-  private _renderLine(pane: Pane, t: Translate): string {
-    const sp = pane.setpoint;
-    const value =
-      sp && pane.on ? `${pane.value} · ${formatValue(sp.value, sp.step, this._language)}\u00a0°C` : pane.value;
-    const style = `--level:${pane.level ?? (pane.on ? 100 : 0)};${pane.spin ? `--spin:${pane.spin.toFixed(2)}s;` : ""}`;
-    return `
-      <section class="pane line pane-${pane.kind} ${pane.on ? "on" : ""}" ${pane.mode ? `data-mode="${esc(pane.mode)}"` : ""} style="${style}">
-        <span class="pane-icon" aria-hidden="true">${svg(paneIcon(pane))}</span>
-        <button class="pane-value" data-action="more-info" data-entity="${esc(pane.entities[0])}">
-          <span class="line-head"><span class="pane-title">${esc(pane.title)}</span><span class="value">${esc(value)}</span></span>
-          <span class="hint">${esc(pane.hint)}</span>
-        </button>
-        ${this._renderPill(pane, t)}
-      </section>`;
-  }
-
-  private _renderPane(pane: Pane, t: Translate): string {
-    const icon = paneIcon(pane);
-    const pill = this._renderPill(pane, t);
-    const level = pane.level ?? (pane.on ? 100 : 0);
-    const slider = pane.setpoint
-      ? this._renderSetpoint(pane.setpoint, t)
-      : pane.level !== null
-        ? `<div class="slider ${pane.level === 0 ? "zero" : ""}" role="slider" tabindex="0"
-              aria-label="${esc(pane.title)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pane.level}" aria-valuetext="${pane.level} %"
-              data-kind="${pane.kind}" style="--value:${pane.level}">
-              <div class="slider-fill"></div><div class="slider-thumb"></div>
-            </div>`
-        : "";
-    const style = `--level:${level};${pane.spin ? `--spin:${pane.spin.toFixed(2)}s;` : ""}`;
-    return `
-      <section class="pane pane-${pane.kind} ${pane.on ? "on" : ""}" ${pane.mode ? `data-mode="${esc(pane.mode)}"` : ""} style="${style}">
-        <div class="pane-top">
-          <button class="pane-icon" data-action="toggle" data-kind="${pane.kind}"
-            aria-pressed="${pane.on}" title="${esc(t("toggle"))}" aria-label="${esc(`${pane.title} : ${t("toggle")}`)}">${svg(icon)}</button>
-          ${pill}
-        </div>
-        <button class="pane-value" data-action="more-info" data-entity="${esc(pane.entities[0])}">
-          <span class="pane-title">${esc(pane.title)}${pane.detail ? ` · ${esc(pane.detail)}` : ""}</span>
-          <span class="value">${esc(pane.value)}</span>
-        </button>
-        ${slider}
-        <div class="hint">${esc(pane.hint)}</div>
-      </section>`;
-  }
-
-  private _renderSettings(view: RoomView, tabs: SettingTab[]): string {
-    const language = this._language;
-    const t = this._t;
-    const current = tabs.find((tab) => tab.id === this._tab) ?? tabs[0];
-    this._tab = current.id;
-
-    const nav = `<div class="tabs" role="tablist">${tabs
-      .map(
-        (tab) =>
-          `<button class="tab" role="tab" id="tab-${tab.id}" data-action="tab" data-tab="${tab.id}"
-            aria-selected="${tab.id === current.id}" aria-controls="tabpanel" tabindex="${tab.id === current.id ? 0 : -1}"
-            title="${esc(tab.label)}" aria-label="${esc(tab.label)}">${svg(tab.icon)}<span>${esc(tab.label)}</span></button>`,
-      )
-      .join("")}</div>`;
-    const rows = current.rows.map((row) => this._renderRow(row, language, t)).join("");
-
-    return `
-      <div class="card tone-calm">
-        <header class="head">
-          <button class="icon-btn" data-action="close" title="${esc(t("back"))}" aria-label="${esc(t("back"))}">${svg("back")}</button>
-          <div class="name">${esc(t("settings"))}<span class="subtitle">${esc(view.name)}</span></div>
-        </header>
-        ${nav}
-        <div class="rows" role="tabpanel" id="tabpanel" aria-labelledby="tab-${current.id}">${rows}</div>
-      </div>`;
-  }
-
-  private _renderRow(row: SettingRow, language: string, t: Translate): string {
-    const state = this._state(row.entity);
-    const help = (state && row.optionHelp?.[state.state]) ?? row.help;
-    const text = `<div class="row-text"><div class="row-label">${esc(row.label)}</div>${
-      help ? `<div class="row-help">${esc(help)}</div>` : ""
-    }</div>`;
-    // Juste après un redémarrage de Lumina, un réglage peut être inconnu
-    if (!state || state.state === "unavailable" || state.state === "unknown") {
-      return `<div class="row">${text}<span class="hint">—</span></div>`;
-    }
-
-    if (row.kind === "switch") {
-      const on = state.state === "on";
-      return `<div class="row">${text}<button class="switch" role="switch" aria-checked="${on}"
-        data-action="switch" data-entity="${esc(row.entity)}" aria-label="${esc(row.label)}"></button></div>`;
-    }
-
-    if (row.kind === "time") {
-      const value = state.state.slice(0, 5);
-      return `<div class="row">${text}<input class="time-input" type="time" value="${esc(value)}"
-        data-action="time" data-entity="${esc(row.entity)}" aria-label="${esc(row.label)}"></div>`;
-    }
-
-    if (row.kind === "select") {
-      const options: string[] = state.attributes.options ?? [];
-      const buttons = options
-        .map((option) => {
-          const label = row.options?.[option] ?? option;
-          return `<button data-action="select" data-entity="${esc(row.entity)}" data-option="${esc(option)}"
-            aria-pressed="${state.state === option}">${esc(label)}</button>`;
-        })
-        .join("");
-      return `<div class="row stacked">${text}<div class="segmented" role="group" aria-label="${esc(row.label)}">${buttons}</div></div>`;
-    }
-
-    // Réglage numérique
-    const { min, max, step } = numberRange(state);
-    const pending = this._numbers.get(row.entity);
-    const value = pending ?? Number(state.state);
-    const unit = state.attributes.unit_of_measurement;
-    // Durée lisible en gros, valeur brute en infobulle
-    const duration = formatDuration(value, unit, t);
-    const raw = `${formatValue(value, step, language)}${unit ? ` ${unit}` : ""}`;
-    return `<div class="row">${text}
-      <div class="stepper" role="group" aria-label="${esc(row.label)}">
-        <button data-action="step" data-dir="-1" data-entity="${esc(row.entity)}" ${value <= min ? "disabled" : ""}
-          aria-label="${esc(t("step_down", { name: row.label }))}">${svg("minus")}</button>
-        <button class="stepper-value ${pending !== undefined ? "pending" : ""}" data-action="more-info" data-entity="${esc(row.entity)}"
-          ${duration ? `title="${esc(raw)}"` : ""} aria-label="${esc(`${row.label} : ${duration ?? raw}`)}">
-          <span>${esc(duration ?? raw).replace(/ /g, "&nbsp;")}</span>
-        </button>
-        <button data-action="step" data-dir="1" data-entity="${esc(row.entity)}" ${value >= max ? "disabled" : ""}
-          aria-label="${esc(t("step_up", { name: row.label }))}">${svg("plus")}</button>
-      </div></div>`;
   }
 
   // --- Comptes à rebours ------------------------------------------------------
@@ -623,7 +247,7 @@ export class LuminaCard extends BaseElement {
     if (this._drawnKey === undefined || tickKey(view) !== this._drawnKey) return false;
     const text = this._root.querySelector(".now-text");
     const notes = this._root.querySelectorAll(".notes li.note");
-    const shown = this._shownNotes(view);
+    const shown = shownNotes(view, this._notesOpen);
     if (!text || notes.length !== shown.length) return false;
     if (text.textContent !== view.now.text) text.textContent = view.now.text;
     shown.forEach((note, index) => {
@@ -795,36 +419,24 @@ export class LuminaCard extends BaseElement {
   private _step(entityId: string, direction: number): void {
     const state = this._state(entityId);
     if (!state) return;
-    const { min, max, step } = numberRange(state);
     const current = this._numbers.get(entityId) ?? Number(state.state);
-    const unit = state.attributes.unit_of_measurement;
-    const increment =
-      unit === "s" || unit === "min" ? durationStep(current, step, min, max, unit) : smartStep(current, step, min, max);
-    // Arrondi au multiple de l'incrément, pour rester sur des valeurs rondes
-    let next =
-      direction > 0
-        ? Math.floor(current / increment + 1e-9) * increment + increment
-        : Math.ceil(current / increment - 1e-9) * increment - increment;
-    next = Math.min(max, Math.max(min, Number(next.toFixed(6))));
+    const next = nextValue(current, direction, numberRange(state), state.attributes.unit_of_measurement);
     this._numbers.set(entityId, next);
     this._draw();
+    this._timers.start(`number:${entityId}`, SEND_DELAY_MS, () => void this._sendNumber(entityId));
+  }
 
-    window.clearTimeout(this._numberTimers.get(entityId));
-    this._numberTimers.set(
-      entityId,
-      window.setTimeout(async () => {
-        const value = this._numbers.get(entityId);
-        if (value === undefined) return;
-        await this._call("number", "set_value", { entity_id: entityId, value });
-        // Laisse le temps à Home Assistant de renvoyer le nouvel état
-        window.setTimeout(() => {
-          if (this._numbers.get(entityId) === value) {
-            this._numbers.delete(entityId);
-            this._forceRender();
-          }
-        }, NUMBER_ECHO_MS);
-      }, SEND_DELAY_MS),
-    );
+  private async _sendNumber(entityId: string): Promise<void> {
+    const value = this._numbers.get(entityId);
+    if (value === undefined) return;
+    await this._call("number", "set_value", { entity_id: entityId, value });
+    // Laisse le temps à Home Assistant de renvoyer le nouvel état
+    window.setTimeout(() => {
+      if (this._numbers.get(entityId) === value) {
+        this._numbers.delete(entityId);
+        this._forceRender();
+      }
+    }, NUMBER_ECHO_MS);
   }
 
   /** Consigne de la clim : affichée tout de suite, envoyée après une pause. */
@@ -836,14 +448,15 @@ export class LuminaCard extends BaseElement {
     this._pending.climate = next;
     this._forceRender();
 
-    window.clearTimeout(this._setpointTimer);
-    window.clearTimeout(this._pendingTimers.climate);
-    this._setpointTimer = window.setTimeout(async () => {
-      // Seules les clims en marche reçoivent la consigne
-      const ids = pane.entities.filter((id) => isClimateOn(this._state(id)));
-      if (ids.length) await this._call("climate", "set_temperature", { entity_id: ids, temperature: next });
-      this._releasePendingLater("climate");
-    }, SEND_DELAY_MS);
+    this._timers.cancel("hold:climate");
+    this._timers.start("send:climate", SEND_DELAY_MS, () => void this._sendSetpoint(pane.entities, next));
+  }
+
+  private async _sendSetpoint(entities: string[], temperature: number): Promise<void> {
+    // Seules les clims en marche reçoivent la consigne
+    const ids = entities.filter((id) => isClimateOn(this._state(id)));
+    if (ids.length) await this._call("climate", "set_temperature", { entity_id: ids, temperature });
+    this._releasePendingLater("climate");
   }
 
   // --- Curseurs ---------------------------------------------------------------
@@ -899,30 +512,15 @@ export class LuminaCard extends BaseElement {
     const kind = slider.dataset.kind as "lights" | "fans";
     const pane = this._pane(kind);
     const current = this._pending[kind] ?? pane?.level ?? 0;
-    const step = pane?.step ?? 1;
-    const small = Math.max(5, step);
-    const big = Math.max(20, step);
-    const delta = {
-      ArrowRight: small,
-      ArrowUp: small,
-      ArrowLeft: -small,
-      ArrowDown: -small,
-      PageUp: big,
-      PageDown: -big,
-    }[event.key];
-    let value: number | undefined;
-    if (delta !== undefined) value = snap(Math.min(100, Math.max(0, current + delta)), step);
-    else if (event.key === "Home") value = 0;
-    else if (event.key === "End") value = 100;
+    const value = sliderKeyValue(event.key, current, pane?.step ?? 1);
     if (value === undefined) return;
     event.preventDefault();
     // Valeur affichée tout de suite, envoyée après une pause : une touche
     // maintenue n'envoie qu'un appel
     this._pending[kind] = value;
-    window.clearTimeout(this._pendingTimers[kind]);
+    this._timers.cancel(`hold:${kind}`);
     this._forceRender();
-    window.clearTimeout(this._sliderTimers[kind]);
-    this._sliderTimers[kind] = window.setTimeout(() => this._commit(kind), SEND_DELAY_MS);
+    this._timers.start(`send:${kind}`, SEND_DELAY_MS, () => this._commit(kind));
   }
 
   /** Onglets des réglages : flèches, Origine et Fin passent d'un onglet à l'autre. */
@@ -941,23 +539,12 @@ export class LuminaCard extends BaseElement {
   private _commit(kind: "lights" | "fans"): void {
     const value = this._pending[kind];
     this._dragging = undefined;
-    window.clearTimeout(this._sliderTimers[kind]);
+    this._timers.cancel(`send:${kind}`);
     const pane = this._pane(kind);
     if (value === undefined || !pane) return;
 
-    if (kind === "lights") {
-      const lights = pane.entities.filter((e) => e.startsWith("light."));
-      const others = pane.entities.filter((e) => !e.startsWith("light."));
-      if (value === 0) void this._call("homeassistant", "turn_off", { entity_id: pane.entities });
-      else {
-        if (lights.length) void this._call("light", "turn_on", { entity_id: lights, brightness_pct: value });
-        if (others.length) void this._call("homeassistant", "turn_on", { entity_id: others });
-      }
-    } else {
-      const fans = pane.entities.filter((e) => e.startsWith("fan."));
-      const others = pane.entities.filter((e) => !e.startsWith("fan."));
-      if (fans.length) void this._call("fan", "set_percentage", { entity_id: fans, percentage: value });
-      if (others.length) void this._call("homeassistant", value === 0 ? "turn_off" : "turn_on", { entity_id: others });
+    for (const { domain, service, data } of levelCalls(kind, pane.entities, value)) {
+      void this._call(domain, service, data);
     }
 
     this._releasePendingLater(kind);
@@ -966,10 +553,9 @@ export class LuminaCard extends BaseElement {
 
   /** Retire la valeur en attente après PENDING_HOLD_MS, le temps que l'état revienne. */
   private _releasePendingLater(kind: keyof Pending): void {
-    window.clearTimeout(this._pendingTimers[kind]);
-    this._pendingTimers[kind] = window.setTimeout(() => {
+    this._timers.start(`hold:${kind}`, PENDING_HOLD_MS, () => {
       delete this._pending[kind];
       this._forceRender();
-    }, PENDING_HOLD_MS);
+    });
   }
 }

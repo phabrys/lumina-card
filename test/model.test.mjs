@@ -1,17 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import {
-  buildView,
-  formatCountdown,
-  formatDelay,
-  formatDuration,
-  resolveRoom,
-  settingTabs,
-  translator,
-  validateConfig,
-} from "../build/model.js";
-import { durationStep, smartStep, snap, tickKey } from "../build/card.js";
+import { validateConfig } from "../build/config.js";
+import { formatCountdown, formatDelay, formatDuration } from "../build/format.js";
+import { translator } from "../build/i18n.js";
+import { resolveRoom } from "../build/room.js";
+import { settingTabs } from "../build/settings.js";
+import { durationStep, smartStep, snap } from "../build/steps.js";
+import { buildView, tickKey } from "../build/view.js";
 import { DEVICE, ENTITIES, makeHass } from "./fixtures.mjs";
 
 const config = { type: "custom:lumina-card", device: DEVICE };
@@ -778,4 +774,10 @@ test("lumière allumée : le délai affiché suit celui de Lumina, sinon le rég
   const hint = (room) => buildView(makeHass({ room, states: onLight }), config, NOW).panes[0].hint;
   assert.equal(hint({}), "S'éteint 2 min après ton départ");
   assert.equal(hint({ lights_off_delay: 240 }), "S'éteint 4 min après ton départ");
+});
+
+test("arrêt des ventilateurs : hystérésis publiée par Lumina, 1 °C à défaut", () => {
+  const hint = (room) => buildView(makeHass({ room }), config, NOW).panes.find((p) => p.kind === "fans").hint;
+  assert.match(hint({}), /27 °C/);
+  assert.match(hint({ temperature_hysteresis: 1.5 }), /26,5 °C/);
 });

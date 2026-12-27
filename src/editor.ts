@@ -3,8 +3,10 @@
 // disponible, sinon une liste simple des pièces Lumina.
 
 import { BaseElement, esc } from "./dom.js";
-import type { StringKey, Translate } from "./i18n.js";
-import { controlsOf, languageOf, luminaDevices, translator, type CardConfig, type Hass } from "./model.js";
+import { controlsOf, type CardConfig } from "./config.js";
+import { languageOf, type Hass } from "./hass.js";
+import { translator, type StringKey, type Translate } from "./i18n.js";
+import { luminaDevices } from "./room.js";
 
 export class LuminaCardEditor extends BaseElement {
   private _config: CardConfig = { type: "custom:lumina-card" };
