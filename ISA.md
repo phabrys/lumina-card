@@ -98,6 +98,10 @@ Une pièce Lumina expose des dizaines d'entités. Affichées telles quelles, ell
 | ISC-20 | bash | la commande réussit | 0 échec | `npm run build && node --test --test-name-pattern="hors de la pièce" test/card.test.mjs` | literal |
 | ISC-21 | bash | la commande réussit | 0 échec | `npm run build && node --test --test-name-pattern="pendant la saisie" test/card.test.mjs` | literal |
 
+## Harness
+
+None — la carte s'exécute dans un tableau de bord Home Assistant ; les tests la pilotent dans une page simulée.
+
 ## Features
 
 ### F0 · Transversal
