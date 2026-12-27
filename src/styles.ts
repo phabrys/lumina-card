@@ -198,6 +198,17 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
   color: var(--lc-muted);
   font-variant-numeric: tabular-nums;
 }
+.note { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.note-action {
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 12px;
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--lc-text);
+  background: var(--lc-surface);
+}
+.note-action:hover { text-decoration: underline; text-underline-offset: 3px; }
 .notes-toggle button {
   font-size: inherit;
   font-weight: 600;
@@ -360,6 +371,17 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; flex: none;
 
 /* --- Ambiance ------------------------------------------------------------- */
 
+.last {
+  min-height: 24px;
+  margin-top: -6px;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  text-align: start;
+  overflow-wrap: anywhere;
+  color: var(--lc-muted);
+  font-variant-numeric: tabular-nums;
+}
+.last:hover { text-decoration: underline; text-underline-offset: 3px; }
 .ambient {
   display: flex;
   flex-wrap: wrap;

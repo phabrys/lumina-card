@@ -70,6 +70,12 @@ export function num(hass: Hass, entityId: string | undefined | null): number | n
   return Number.isFinite(value) ? value : null;
 }
 
+/** Capteur sans valeur : absent, indisponible ou encore inconnu. */
+export function isSilent(hass: Hass, entityId: string): boolean {
+  const state = hass.states[entityId]?.state;
+  return state === undefined || state === "unavailable" || state === "unknown";
+}
+
 export function isOn(hass: Hass, entityId: string | undefined): boolean {
   return !!entityId && hass.states[entityId]?.state === "on";
 }

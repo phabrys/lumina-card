@@ -781,3 +781,89 @@ test("arrêt des ventilateurs : hystérésis publiée par Lumina, 1 °C à défa
   assert.match(hint({}), /27 °C/);
   assert.match(hint({ temperature_hysteresis: 1.5 }), /26,5 °C/);
 });
+
+const OFF_FAN = { "fan.chambre": { state: "off", attributes: { percentage: 0, percentage_step: 33 } } };
+const MUTE = { state: "unavailable", attributes: {} };
+const pane = (view, kind) => view.panes.find((p) => p.kind === kind);
+
+test("capteur de température muet : une note le dit, le ventilateur n'annonce plus de seuil", () => {
+  const mute = { "sensor.temp_chambre": MUTE, [ENTITIES.apparent_temperature]: MUTE };
+  const since = new Date(NOW.getTime() - 5 * 24 * 3600e3).toISOString();
+  const room = { climate_sensor_silent_since: since };
+  const view = buildView(makeHass({ room, states: mute }), config, NOW);
+  assert.equal(view.notes[0], "Capteur de température indisponible depuis le 15/10");
+  assert.equal(pane(view, "fans").hint, "Géré par Lumina");
+  const delay = buildView(makeHass({ room: { ...room, fans_off_delay: 600 }, states: mute }), config, NOW);
+  assert.equal(pane(delay, "fans").hint, "S'arrête 10 min après ton départ");
+  const off = buildView(makeHass({ room, states: { ...mute, ...OFF_FAN } }), config, NOW);
+  assert.equal(pane(off, "fans").hint, "Ne démarre plus : température inconnue");
+});
+
+test("capteurs muets avant Lumina 0.21 : signalés sans date", () => {
+  const both = { "sensor.temp_chambre": MUTE, "sensor.humidite_chambre": MUTE, [ENTITIES.apparent_temperature]: MUTE };
+  assert.equal(
+    buildView(makeHass({ states: both }), config, NOW).notes[0],
+    "Capteurs de température et d'humidité indisponibles",
+  );
+});
+
+test("humidité muette seule : seuil sans « ressentis », pas d'arrêt annoncé", () => {
+  const mute = { "sensor.humidite_chambre": null, [ENTITIES.apparent_temperature]: MUTE };
+  const on = buildView(makeHass({ states: mute, room: { fans_off_delay: 300 } }), config, NOW);
+  assert.equal(on.notes[0], "Capteur d'humidité indisponible");
+  assert.equal(pane(on, "fans").hint, "S'arrête 5 min après ton départ");
+  assert.equal(
+    pane(buildView(makeHass({ states: { ...mute, ...OFF_FAN } }), config, NOW), "fans").hint,
+    "Démarre à 28 °C",
+  );
+});
+
+test("sans capteur choisi, ou tous présents : pas de note de panne", () => {
+  assert.deepEqual(buildView(makeHass(), config, NOW).notes, []);
+  assert.deepEqual(
+    buildView(makeHass({ room: { temperature_sensor: null, humidity_sensor: null } }), config, NOW).notes,
+    [],
+  );
+});
+
+test("clim : le délai affiché est celui de Lumina, à défaut le réglage", () => {
+  const hint = (room) => pane(buildView(makeHass({ climate: true, room }), config, NOW), "climate").hint;
+  assert.equal(hint({}), "S'éteint 15 min après ton départ");
+  assert.equal(hint({ climate_vacant_delay: 3600 }), "S'éteint 1 h après ton départ");
+});
+
+test("clim à peine arrêtée : compte à rebours avant sa relance", () => {
+  const hass = makeHass({
+    climate: true,
+    room: { climate_vacant_applied: "off", climate_restore_at: inSeconds(105) },
+    states: { "climate.chambre": { state: "off", attributes: { temperature: 24 } } },
+  });
+  const view = buildView(hass, config, NOW);
+  assert.equal(view.now.text, "Pièce occupée");
+  assert.equal(view.notes[0], "La clim repart dans 1:45");
+  assert.match(pane(view, "climate").hint, /^Repart à \d\d:\d\d$/);
+  assert.equal(view.ticking, true);
+  assert.equal(tickKey(buildView(hass, config, new Date(NOW.getTime() + 1000))), tickKey(view));
+});
+
+test("une partie en pause : chaque note porte de quoi réactiver son groupe", () => {
+  const off = { state: "off", attributes: {} };
+  const view = buildView(makeHass({ climate: true, states: { [ENTITIES.auto_fans]: off } }), config, NOW);
+  assert.deepEqual(view.enables, { "Automatisme du ventilateur en pause": ENTITIES.auto_fans });
+  // Tout en pause : le bouton de la phrase suffit
+  const all = { [ENTITIES.auto_fans]: off, [ENTITIES.auto_lights]: off };
+  assert.deepEqual(buildView(makeHass({ states: all }), config, NOW).enables, {});
+});
+
+test("dernière action : heure le jour même, date avant, absente sans Lumina 0.21", () => {
+  const last = (at, language) =>
+    buildView(
+      makeHass({ language, room: { last_action: "éteint les lumières, pièce vide", last_action_at: at } }),
+      config,
+      NOW,
+    ).last;
+  assert.match(last(inSeconds(-600)), /^\d\d:\d\d · éteint les lumières, pièce vide$/);
+  assert.match(last(inSeconds(-3 * 24 * 3600)), /^17\/10 à \d\d:\d\d · éteint/);
+  assert.equal(last(null), null);
+  assert.equal(buildView(makeHass(), config, NOW).last, null);
+});

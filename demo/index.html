@@ -42,7 +42,7 @@
   }
   body { margin: 0; font-family: Roboto, "Segoe UI", system-ui, sans-serif; }
   .theme { background: var(--primary-background-color); padding: 24px; display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; align-items: start; }
+    grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr)); gap: 16px; align-items: start; }
   figure { margin: 0; }
   figcaption { font-size: 12px; color: var(--secondary-text-color); margin: 0 0 6px 4px; }
 </style>
@@ -145,6 +145,29 @@
       hass.states[ENTITIES.room_state].state = "vacant";
       return { label: "Pièce vide, clim bientôt en eco", hass };
     })(),
+    partial: {
+      label: "Ventilateur et clim en pause, capteur muet",
+      hass: makeHass({ climate: true,
+        room: { climate_sensor_silent_since: at(-3 * 24 * 3600), last_action: "allume les lumières à 70 % (jour, 38 lx)", last_action_at: at(-25 * 60) },
+        states: {
+          [ENTITIES.auto_fans]: { state: "off", attributes: {} },
+          [ENTITIES.auto_climate]: { state: "off", attributes: {} },
+          [ENTITIES.apparent_temperature]: { state: "unavailable", attributes: {} },
+          "sensor.temp_chambre": { state: "unavailable", attributes: {} },
+          "sensor.humidite_chambre": { state: "unavailable", attributes: {} },
+          "light.chambre": lamp(179),
+        } }),
+    },
+    restart: {
+      label: "Retour rapide, clim relancée dans 2 min",
+      hass: makeHass({ climate: true,
+        room: { climate_vacant_applied: "off", climate_restore_at: at(118), climate_running: false,
+          last_action: "allume les ventilateurs à 100 % (jour, 38 lx, 31,5 °C ressentis)", last_action_at: at(-5) },
+        states: {
+          "light.chambre": lamp(179),
+          "climate.chambre": { state: "off", attributes: { temperature: 24 } },
+        } }),
+    },
     sleep: (() => {
       const hass = makeHass({ sleep: true,
         room: { period: "night", occupied: false, sleeping: true, sleeping_until: tomorrowAt(7),

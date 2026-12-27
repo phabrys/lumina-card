@@ -2,8 +2,18 @@
 // principale, notes et panneaux. Couvert par test/model.test.mjs.
 
 import type { CardConfig, PaneKind } from "./config.js";
-import { formatClock, formatCountdown, formatSince, joinWords } from "./format.js";
-import { friendly, isClimateOn, isOn, languageOf, num, parseDate, type Hass, type HassEntity } from "./hass.js";
+import { formatClock, formatCountdown, formatDay, formatSince, joinWords } from "./format.js";
+import {
+  friendly,
+  isClimateOn,
+  isOn,
+  isSilent,
+  languageOf,
+  num,
+  parseDate,
+  type Hass,
+  type HassEntity,
+} from "./hass.js";
 import { translator, type StringKey, type Translate } from "./i18n.js";
 import { ambient, climatePane, fansPane, lightsPane } from "./panes.js";
 import { deviceOf, resolveRoom, roomName, type RoomEntities, type RoomStateAttributes } from "./room.js";
@@ -47,6 +57,8 @@ export function buildView(hass: Hass, config: CardConfig, now: Date, pending: Pe
     forcedNight: false,
     sleeping: false,
     notes: [],
+    enables: {},
+    last: null,
     panes: [],
     ambient: [],
     ticking: false,
@@ -65,7 +77,8 @@ export function buildView(hass: Hass, config: CardConfig, now: Date, pending: Pe
   const groups = groupStates(ctx);
   const { line, notes, ticking } = nowState(ctx, groups, vacantSchedule(ctx));
   // Un détecteur muet passe devant tout : la pièce ne peut plus être suivie correctement.
-  const sensorNote = deadSensorsNote(ctx);
+  const sensorNotes = [deadSensorsNote(ctx), silentClimateNote(ctx)].filter((note) => note !== null);
+  const restart = climateRestart(ctx);
 
   return {
     status: "ok",
@@ -75,10 +88,12 @@ export function buildView(hass: Hass, config: CardConfig, now: Date, pending: Pe
     forcedNight: isOn(hass, room.forced_night),
     sleeping: ctx.sleeping,
     now: line,
-    notes: [...(sensorNote ? [sensorNote] : []), ...notes, ...secondaryNotes(ctx, groups, line)],
+    notes: [...sensorNotes, ...notes, ...(restart ? [restart] : []), ...secondaryNotes(ctx, groups, line)],
+    enables: line.action?.kind === "enable" ? {} : pausedEntities(groups, t),
+    last: lastAction(ctx),
     panes: buildPanes(ctx, groups, config, pending),
     ambient: config.hide_ambient ? [] : ambient(ctx),
-    ticking,
+    ticking: ticking || restart !== null,
     entities: room,
   };
 }
@@ -158,6 +173,7 @@ function groupStates(ctx: ViewContext): GroupState[] {
         kind,
         ids: ids ?? [],
         auto,
+        autoEntity,
         until,
         word,
         morning: manual && untilMorning(kind, until),
@@ -338,6 +354,28 @@ function secondaryNotes(ctx: ViewContext, groups: GroupState[], line: NowLine): 
   return notes;
 }
 
+/** Clim à peine arrêtée : Lumina attend un peu avant de la relancer (Lumina 0.21). */
+function climateRestart({ a, t, countdown }: ViewContext): string | null {
+  const at = parseDate(a.climate_restore_at);
+  return at && t("note_climate_restart", { t: countdown(at) });
+}
+
+/** Automatisme à réactiver depuis chaque note de pause. */
+function pausedEntities(groups: GroupState[], t: Translate): Record<string, string> {
+  const enables: Record<string, string> = {};
+  for (const g of groups) if (g.auto === "paused" && g.autoEntity) enables[t(PAUSED_NOTE[g.kind])] = g.autoEntity;
+  return enables;
+}
+
+/** « 12:56 · allume les lumières… » : le texte vient de Lumina, dans la langue de Home Assistant. */
+function lastAction({ a, t, language, now, clock }: ViewContext): string | null {
+  const at = parseDate(a.last_action_at);
+  if (!a.last_action || !at) return null;
+  const when =
+    at.toDateString() === now.toDateString() ? clock(at) : t("day_at", { d: formatDay(at, language), h: clock(at) });
+  return `${when} · ${a.last_action}`;
+}
+
 /**
  * Un panneau par groupe, sauf pour un groupe que Lumina ne gère plus
  * (automatisme en pause) ou masqué dans la configuration de la carte.
@@ -378,10 +416,7 @@ function groupWords(groups: GroupState[], t: Translate): string {
 function deadSensorsNote(ctx: ViewContext): string | null {
   const { hass, a, occupied, t, language, now } = ctx;
   const sensors: string[] = a.presence_sensors ?? [];
-  const dead = sensors.filter((e) => {
-    const state = hass.states[e];
-    return !state || state.state === "unavailable" || state.state === "unknown";
-  });
+  const dead = sensors.filter((e) => isSilent(hass, e));
   if (!dead.length) return null;
   const first = earliest(dead.map((e) => parseDate(hass.states[e]?.last_changed)));
   const since = first ? formatSince(first, now, language, t) : "";
@@ -398,6 +433,19 @@ function deadSensorsNote(ctx: ViewContext): string | null {
   if (occupied) return t(plural ? "note_sensors_unavailable" : "note_sensor_unavailable", { since });
   if (a.presence_unknown === true) return t(plural ? "note_sensors_blind" : "note_sensor_blind", { since });
   return t(plural ? "note_sensors_dead" : "note_sensor_dead_plain", { since });
+}
+
+/** Température ou humidité muettes : la carte ne les affiche plus, une note dit pourquoi. */
+function silentClimateNote({ hass, a, t, language, now }: ViewContext): string | null {
+  const silent = (entity: string | null | undefined): boolean => !!entity && isSilent(hass, entity);
+  const temperature = silent(a.temperature_sensor);
+  const humidity = silent(a.humidity_sensor);
+  if (!temperature && !humidity) return null;
+  // L'heure vient de Lumina : celle de Home Assistant repart à zéro au redémarrage.
+  const from = parseDate(a.climate_sensor_silent_since);
+  const since = from ? formatSince(from, now, language, t) : "";
+  const key = temperature ? (humidity ? "note_climate_sensors" : "note_temperature_sensor") : "note_humidity_sensor";
+  return t(key, { since });
 }
 
 /** L'échéance tombe-t-elle à l'heure de fin de nuit ? (contrôle manuel « jusqu'au matin ») */

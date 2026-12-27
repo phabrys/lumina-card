@@ -33,8 +33,9 @@ function paneIcon(pane: Pane): IconName {
   return PANE_ICONS[pane.kind][pane.on ? 0 : 1];
 }
 
+/** Les deux premières notes, et toutes celles qui portent un bouton : une commande ne se cache pas. */
 export function shownNotes(view: RoomView, open: boolean): string[] {
-  return open ? view.notes : view.notes.slice(0, 2);
+  return open ? view.notes : view.notes.filter((note, index) => index < 2 || view.enables[note]);
 }
 
 export function renderMain(ctx: RenderContext, view: RoomView, hasSettings: boolean): string {
@@ -69,14 +70,14 @@ export function renderMain(ctx: RenderContext, view: RoomView, hasSettings: bool
     </div>`;
   const shown = shownNotes(view, ctx.notesOpen);
   const toggle =
-    view.notes.length > 2
+    view.notes.length > shownNotes(view, false).length
       ? `<li class="notes-toggle"><button data-action="notes" aria-expanded="${ctx.notesOpen}"
           ${ctx.notesOpen ? "" : `aria-label="${esc(t("notes_more_label"))}"`}>${esc(
             ctx.notesOpen ? t("notes_less") : t("notes_more", { n: view.notes.length - shown.length }),
           )}</button></li>`
       : "";
   const notes = view.notes.length
-    ? `<ul class="notes">${shown.map((n) => `<li class="note">${esc(n)}</li>`).join("")}${toggle}</ul>`
+    ? `<ul class="notes">${shown.map((n) => renderNote(ctx, n, view.enables[n])).join("")}${toggle}</ul>`
     : "";
 
   if (view.status !== "ok") {
@@ -102,7 +103,21 @@ export function renderMain(ctx: RenderContext, view: RoomView, hasSettings: bool
         .join("")}</div>`
     : "";
 
-  return `<div class="card tone-${now.tone}">${header}${nowLine}${notes}${panes}${ambient}</div>`;
+  const last = view.last
+    ? `<button class="last" data-action="more-info" data-entity="${esc(view.entities.room_state ?? "")}"
+        title="${esc(t("last_action"))}" aria-label="${esc(`${t("last_action")} : ${view.last}`)}">${esc(view.last)}</button>`
+    : "";
+
+  return `<div class="card tone-${now.tone}">${header}${nowLine}${notes}${panes}${ambient}${last}</div>`;
+}
+
+/** Une note, avec de quoi réactiver l'automatisme en pause dont elle parle. */
+function renderNote({ t }: RenderContext, text: string, enable: string | undefined): string {
+  const button = enable
+    ? `<button class="note-action" data-action="enable" data-entity="${esc(enable)}"
+        aria-label="${esc(`${t("enable")} : ${text}`)}">${esc(t("enable"))}</button>`
+    : "";
+  return `<li class="note"><span class="note-text">${esc(text)}</span>${button}</li>`;
 }
 
 function renderPeriod(ctx: RenderContext, view: RoomView): string {

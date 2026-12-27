@@ -2,7 +2,7 @@
 // valeur affichée, commandes possibles et ce que Lumina fera ensuite.
 
 import { formatClock, formatDelay, formatNumber } from "./format.js";
-import { isClimateOn, num, parseDate, type HassEntity } from "./hass.js";
+import { isClimateOn, isSilent, num, parseDate, type HassEntity } from "./hass.js";
 import type { StringKey, Translate } from "./i18n.js";
 import type { AmbientItem, AutoState, GroupState, Pane, Setpoint, ViewContext } from "./view-types.js";
 
@@ -173,20 +173,25 @@ function fansHint(ctx: ViewContext, auto: AutoState, manualHint: string, on: boo
     hass,
     night ? (room.night_temperature_threshold ?? room.temperature_threshold) : room.temperature_threshold,
   );
-  const measured = !!a.temperature_sensor && threshold !== null;
+  const silent = !!a.temperature_sensor && isSilent(hass, a.temperature_sensor);
+  const humidity = !!a.humidity_sensor && !isSilent(hass, a.humidity_sensor);
+  const measured = !!a.temperature_sensor && !silent && threshold !== null;
   if (on) {
-    // Lumina arrête les ventilateurs un peu sous le seuil (hystérésis)
-    if (measured) {
-      return t(a.humidity_sensor ? "hint_fans_stop_below_apparent" : "hint_fans_stop_below", {
+    // Lumina arrête les ventilateurs un peu sous le seuil (hystérésis), mais
+    // pas sur la température seule quand l'humidité attendue est muette
+    if (measured && (humidity || !a.humidity_sensor)) {
+      return t(humidity ? "hint_fans_stop_below_apparent" : "hint_fans_stop_below", {
         v: formatNumber(threshold - (a.temperature_hysteresis ?? DEFAULT_HYSTERESIS), language, 1),
       });
     }
     if (presumed) return t("hint_fans_until_wake");
-    const delay = num(hass, night ? (room.night_fan_off_delay ?? room.fan_off_delay) : room.fan_off_delay);
+    const delay =
+      a.fans_off_delay ?? num(hass, night ? (room.night_fan_off_delay ?? room.fan_off_delay) : room.fan_off_delay);
     return delay !== null ? t("hint_fans_off_after", { d: formatDelay(delay, t) }) : t("hint_auto_on");
   }
+  if (silent) return t("hint_fans_no_temperature");
   if (measured) {
-    return t(a.humidity_sensor ? "hint_fans_at_apparent" : "hint_fans_at", { v: formatNumber(threshold, language, 1) });
+    return t(humidity ? "hint_fans_at_apparent" : "hint_fans_at", { v: formatNumber(threshold, language, 1) });
   }
   return t("hint_fans_presence");
 }
@@ -226,11 +231,13 @@ export function climatePane(
 
   let hint: string;
   const action: string | undefined = a.climate_vacant_action;
-  const delay = num(hass, room.climate_vacant_delay);
+  const delay = a.climate_vacant_delay ?? num(hass, room.climate_vacant_delay);
+  const restart = parseDate(a.climate_restore_at);
   // Lumina 0.16 : consigne de soirée, 0 = jamais allumée
   const evening = num(hass, room.evening_climate_temperature);
   if (auto === "paused") hint = t("hint_paused");
   else if (auto === "manual") hint = manualHint;
+  else if (restart) hint = t("hint_climate_restart", { h: formatClock(restart, language) });
   else if (a.climate_vacant_applied) hint = t("hint_climate_restore");
   else if (!on) {
     hint = evening

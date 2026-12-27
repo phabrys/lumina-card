@@ -3,7 +3,7 @@ name: "Lumina Card"
 task: "Projet Lumina Card : état idéal"
 slug: lumina-card
 phase: scoping
-progress: 0/24
+progress: 0/28
 started: 2026-12-27T14:30:00Z
 updated: 2026-12-27T14:30:00Z
 ---
@@ -100,6 +100,10 @@ Une pièce Lumina expose des dizaines d'entités. Affichées telles quelles, ell
 | ISC-22 | bash | la commande réussit | 0 échec | `npm run build && node --test --test-name-pattern="glisser interrompu" test/card.test.mjs` | literal |
 | ISC-23 | bash | taille du fichier livré | < 100 000 octets | `npm run build && test $(wc -c < dist/lumina-card.js) -lt 100000` | literal |
 | ISC-24 | bash | la commande réussit | 0 échec | `npm run build && node --test --test-name-pattern="les styles restent en place" test/card.test.mjs` | literal |
+| ISC-25 | bash | la commande réussit | 0 échec | `npm run build && node --test --test-name-pattern="muet" test/model.test.mjs` | literal |
+| ISC-26 | bash | la commande réussit | 0 échec | `npm run build && node --test --test-name-pattern="dernière action" test/model.test.mjs test/card.test.mjs` | literal |
+| ISC-27 | bash | la commande réussit | 0 échec | `npm run build && node --test --test-name-pattern="celui de Lumina\|à peine arrêtée" test/model.test.mjs` | literal |
+| ISC-28 | bash | la commande réussit | 0 échec | `npm run build && node --test --test-name-pattern="Réactiver\|bouton d'une note\|réactiver son groupe" test/model.test.mjs test/card.test.mjs` | literal |
 
 ## Harness
 
@@ -123,12 +127,15 @@ Why: comprendre la pièce sans interpréter des états bruts.
 
 - [ ] ISC-6: La phrase donne la priorité à ce qui demande attention : avertissement, sommeil, manuel, absence.
 - [ ] ISC-7: Un détecteur muet est signalé avec son nom et sa conséquence.
+- [ ] ISC-25: Un capteur de température ou d'humidité muet est signalé, et aucun seuil qui en dépend n'est annoncé.
+- [ ] ISC-26: La dernière action de Lumina s'affiche avec son heure et sa raison.
 - [ ] ISC-8: Un compte à rebours avance sans recréer les panneaux.
 
 ### F2 · Panneaux
 Why: voir et régler chaque groupe, et savoir ce qu'il fera ensuite.
 
 - [ ] ISC-9: Seuls les groupes présents et gérés ont un panneau.
+- [ ] ISC-27: Les délais affichés sont ceux que Lumina appliquera, relance différée de la clim comprise.
 - [ ] ISC-10: Chaque panneau annonce la prochaine action de Lumina.
 
 ### F3 · Gestes
@@ -136,6 +143,7 @@ Why: agir une fois et voir l'effet aussitôt.
 
 - [ ] ISC-11: Une valeur réglée s'affiche tout de suite et part une seule fois après la pause.
 - [ ] ISC-12: Chaque bouton appelle le service attendu.
+- [ ] ISC-28: Chaque groupe en pause se réactive seul, par un bouton toujours visible.
 - [ ] ISC-13: Un appel en échec affiche une erreur.
 - [ ] ISC-14: Curseurs et onglets se manient au clavier, et le focus survit à un redessin.
 - [ ] ISC-22: Un glisser interrompu par la disparition de la carte n'envoie rien et ne la fige pas.
@@ -164,6 +172,7 @@ Why: vérifier le sommet visé auprès de ceux qui regardent la carte.
 - 2026-12-27 : la phrase L3, déduite du dépôt, a été validée ; L2 et L1 en sont le développement, encore à relire.
 - 2026-12-27 : l'hystérésis vient de l'attribut `temperature_hysteresis` ; 1 °C reste la valeur de repli.
 - 2026-12-27 : `<ha-card>` est toujours recréé à chaque redessin, seuls les styles restent ; le redessin partiel est écarté, trop risqué pour le gain.
+- 2026-12-27 : le début d'une panne de température vient de Lumina ; `last_changed` de Home Assistant repart à zéro au redémarrage et donnerait une date fausse.
 
 ## Remaining Work
 

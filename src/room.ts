@@ -30,6 +30,9 @@ export interface RoomStateAttributes extends HassAttributes {
   /** Délai d'extinction réel en secondes, retours rapides compris (Lumina 0.20.1). */
   lights_off_delay?: number;
   fans_off_at?: string | null;
+  /** Délais réels en secondes, retours rapides compris (Lumina 0.21). */
+  fans_off_delay?: number;
+  climate_vacant_delay?: number;
   lights_override_until?: string | null;
   fans_override_until?: string | null;
   climate_override_until?: string | null;
@@ -43,6 +46,11 @@ export interface RoomStateAttributes extends HassAttributes {
   climate_vacant_action?: string;
   climate_vacant_at?: string | null;
   climate_vacant_applied?: string | null;
+  /** Clim à peine arrêtée : heure de sa relance (Lumina 0.21). */
+  climate_restore_at?: string | null;
+  /** Dernière action de Lumina, avec sa raison (Lumina 0.21). */
+  last_action?: string | null;
+  last_action_at?: string | null;
   fans_with_climate?: string;
   /** Écart sous le seuil auquel les ventilateurs s'arrêtent, en °C. */
   temperature_hysteresis?: number;
@@ -52,6 +60,8 @@ export interface RoomStateAttributes extends HassAttributes {
   illuminance_sensor?: string | null;
   temperature_sensor?: string | null;
   humidity_sensor?: string | null;
+  /** Température ou humidité muettes : depuis quand (Lumina 0.21). */
+  climate_sensor_silent_since?: string | null;
   lights?: string[];
   fans?: string[];
   climates?: string[];
