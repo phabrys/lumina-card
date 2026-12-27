@@ -628,3 +628,53 @@ test("redessin : les styles restent en place, seul le contenu est remplacé", ()
   assert.equal(root.querySelectorAll("style").length, 1);
   assert.equal(root.querySelectorAll("ha-card").length, 1);
 });
+
+test("gestes : Réactiver à côté d'une note ne rallume que ce groupe", async () => {
+  const off = { state: "off", attributes: {} };
+  const { root, calls } = mount({ climate: true, states: { [ENTITIES.auto_fans]: off, [ENTITIES.auto_climate]: off } });
+  const buttons = root.querySelectorAll(".notes .note-action");
+  assert.equal(buttons.length, 2);
+  assert.equal(buttons[0].textContent, "Réactiver");
+  assert.equal(buttons[0].getAttribute("aria-label"), "Réactiver : Automatisme du ventilateur en pause");
+  buttons[0].click();
+  await flush();
+  assert.deepEqual(calls, [{ domain: "switch", service: "turn_on", data: { entity_id: ENTITIES.auto_fans } }]);
+});
+
+test("compte à rebours : le bouton d'une note reste en place", () => {
+  const { root, hass } = mount({
+    room: { occupied: false, lights_off_at: inSeconds(95) },
+    states: { [ENTITIES.auto_fans]: { state: "off", attributes: {} } },
+  });
+  hass.states[ENTITIES.room_state].state = "vacant";
+  card.hass = { ...hass, states: { ...hass.states } };
+  const button = $(root, ".note-action");
+  mock.timers.tick(1000);
+  assert.equal($(root, ".now-text").textContent, "La lumière s'éteint dans 1:34");
+  assert.equal($(root, ".note-action"), button);
+  assert.equal(button.textContent, "Réactiver");
+});
+
+test("dernière action : affichée en bas de carte, sans interpréter son texte", () => {
+  const { root } = mount({ room: { last_action: "échec <b>x</b>", last_action_at: inSeconds(-60) } });
+  assert.match($(root, ".last").textContent, /· échec <b>x<\/b>$/);
+  assert.ok(!$(root, ".last b"));
+  card.remove();
+  assert.ok(!$(mount().root, ".last"));
+});
+
+test("notes : un bouton Réactiver n'est jamais caché derrière +1", () => {
+  const off = { state: "off", attributes: {} };
+  const { root } = mount({
+    climate: true,
+    room: { daylight_locked: true },
+    states: { [ENTITIES.auto_fans]: off, [ENTITIES.auto_climate]: off, "sensor.temp_chambre": null },
+  });
+  assert.equal(root.querySelectorAll(".note-action").length, 2);
+  assert.equal(root.querySelectorAll(".notes li.note").length, 3);
+  const toggle = $(root, '[data-action="notes"]');
+  assert.equal(toggle.textContent.trim(), "+1");
+  toggle.click();
+  assert.equal(root.querySelectorAll(".notes li.note").length, 4);
+  assert.equal($(root, '[data-action="notes"]').textContent.trim(), "Moins");
+});

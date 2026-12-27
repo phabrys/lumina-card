@@ -257,7 +257,7 @@ export class LuminaCard extends BaseElement {
   private _patch(view: RoomView): boolean {
     if (this._drawnKey === undefined || tickKey(view) !== this._drawnKey) return false;
     const text = this._root.querySelector(".now-text");
-    const notes = this._root.querySelectorAll(".notes li.note");
+    const notes = this._root.querySelectorAll(".notes .note-text");
     const shown = shownNotes(view, this._notesOpen);
     if (!text || notes.length !== shown.length) return false;
     if (text.textContent !== view.now.text) text.textContent = view.now.text;
@@ -366,6 +366,11 @@ export class LuminaCard extends BaseElement {
         }
         break;
       case "enable": {
+        // À côté d'une note de pause : ce groupe seul
+        if (entity) {
+          void this._call("switch", "turn_on", { entity_id: entity });
+          break;
+        }
         const ids = [room.auto_lights, room.auto_fans, room.auto_climate].filter(
           (id): id is string => !!id && this._state(id)?.state === "off",
         );

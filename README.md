@@ -10,10 +10,13 @@ Carte Home Assistant pour piloter une pièce gérée par [Lumina](https://github
 La carte s'adapte en permanence à l'état de la pièce :
 
 - **Une phrase « maintenant »** résume la situation, avec la priorité à ce qui demande ton attention : avertissement avant extinction (compte à rebours à la seconde), sommeil (« En sommeil jusqu'à 07:00 », bouton **Réveiller**), contrôle manuel en cours (avec l'heure de reprise, « jusqu'au matin » la nuit, et un bouton **Rendre la main**), confirmation d'absence, échéances en pièce vide (extinctions, clim éteinte ou passée en eco), automatisme en pause (bouton **Réactiver**), présence maintenue par la TV, puis simplement « Pièce occupée » ou « Pièce vide ».
-- **Jusqu'à deux notes** complètent la phrase seulement quand c'est utile : détecteur de présence indisponible, nuit forcée jusqu'à telle heure, lumière du jour suffisante, pas d'allumage cette nuit, clim éteinte en ton absence et rétablie à ton retour…
+- **Jusqu'à deux notes** complètent la phrase seulement quand c'est utile : détecteur de présence, capteur de température ou d'humidité indisponible, clim qui repart dans quelques instants, nuit forcée jusqu'à telle heure, lumière du jour suffisante, pas d'allumage cette nuit, clim éteinte en ton absence et rétablie à ton retour…
 - **Un panneau par groupe** (lumière, ventilateur, clim) avec l'état, un curseur et une indication du prochain comportement : « S'allume sous 50 lx », « S'éteint 2 min après ton départ », « S'arrête sous 27 °C ressentis », « Brassage à 33 % pendant la clim »… L'hélice tourne à la vitesse du ventilateur.
 - **La clim** affiche son mode (froid, chauffage, eco…) dans sa couleur, une consigne réglable par − / + et ce que Lumina fera en ton absence : « S'éteint 15 min après ton départ », « Lumina la laisse tourner la nuit », « Lumina ne l'allume jamais »…
 - **L'ambiance** : température (ressentie si un capteur d'humidité est configuré, la mesure brute en infobulle), humidité, luminosité.
+- **La dernière action** de Lumina, avec son heure et sa raison : « 12:56 · allume les ventilateurs à 100 % (jour, 38,8 °C ressentis) » (Lumina 0.21).
+
+Un groupe en pause garde toujours sa note, avec un bouton **Réactiver** pour lui seul.
 
 Une pièce sans ventilateur ni clim n'affiche que la lumière, et les réglages sans objet pour la pièce n'apparaissent pas.
 
@@ -26,6 +29,8 @@ Une pièce sans ventilateur ni clim n'affiche que la lumière, et les réglages 
 | − / + de la clim | Consigne, envoyée une fois que tu arrêtes d'appuyer |
 | Pastille **Auto** | Met l'automatisme du groupe en pause : le panneau disparaît tant que Lumina ne le gère plus, et revient dès que l'automatisme est réactivé (bouton **Réactiver** ou réglages) |
 | Pastille **Manuel** | Rend la main à Lumina tout de suite |
+| **Réactiver**, à côté d'une note | Relance l'automatisme de ce groupe seulement |
+| Dernière action | Ouvre la fiche de l'état de la pièce, avec son historique |
 | Valeur d'un panneau | Ouvre la fiche de l'entité |
 | Pastille **Jour / Soirée / Nuit** | Force la nuit (« Nuit maintenant »), ou l'annule |
 | Bouton **Sommeil** | Met la pièce en sommeil, ou la réveille (Lumina 0.10) |

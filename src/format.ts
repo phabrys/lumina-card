@@ -27,10 +27,15 @@ export function formatValue(value: number, step: number, language: string): stri
   return formatNumber(value, language, digits, digits);
 }
 
+/** « 15/10 » */
+export function formatDay(date: Date, language: string): string {
+  return date.toLocaleDateString(language, { day: "2-digit", month: "2-digit" });
+}
+
 /** « depuis 14:05 » le jour même, « depuis le 15/10 » avant. */
 export function formatSince(date: Date, now: Date, language: string, t: Translate): string {
   if (date.toDateString() === now.toDateString()) return t("since_time", { h: formatClock(date, language) });
-  return t("since_day", { d: date.toLocaleDateString(language, { day: "2-digit", month: "2-digit" }) });
+  return t("since_day", { d: formatDay(date, language) });
 }
 
 /** « lumière, ventilateur et clim », avec une majuscule initiale. */

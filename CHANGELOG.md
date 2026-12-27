@@ -1,5 +1,11 @@
 # Changelog
 
+## À venir
+
+- Température ou humidité indisponible : une note le signale, avec la date de début de la panne à partir de Lumina 0.21. Le panneau du ventilateur n'annonce plus un seuil que Lumina ne peut pas suivre.
+- Un groupe en pause a son bouton **Réactiver** à côté de sa note, toujours visible, même quand les autres groupes restent gérés.
+- Avec Lumina 0.21 : la dernière action et sa raison, en bas de carte ; les délais réels du ventilateur et de la clim, allongés après des retours rapides ; et le compte à rebours avant la relance d'une clim à peine arrêtée.
+
 ## 0.12.2 — 2026-12-27
 
 - Quitter la page pendant qu'on fait glisser un curseur ne fige plus la carte au retour ; le réglage non terminé est abandonné.

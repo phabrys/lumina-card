@@ -65,6 +65,10 @@ export interface RoomView {
   now: NowLine;
   /** Notes par ordre d'importance ; la carte n'en montre que deux d'emblée. */
   notes: string[];
+  /** Notes de pause à réactiver : l'automatisme de chacune, par texte de note. */
+  enables: Record<string, string>;
+  /** Dernière action de Lumina, avec son heure (Lumina 0.21). */
+  last: string | null;
   panes: Pane[];
   ambient: AmbientItem[];
   /** Vrai si un compte à rebours est affiché (rafraîchissement chaque seconde). */
@@ -106,6 +110,7 @@ export interface GroupState {
   kind: PaneKind;
   ids: string[];
   auto: AutoState;
+  autoEntity?: string;
   /** Fin du contrôle manuel, s'il y en a un. */
   until: Date | null;
   /** Nom du groupe dans une phrase (« lumière »). */
